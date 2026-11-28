@@ -875,90 +875,6 @@ impl Cli {
     }
 }
 
-#[cfg(test)]
-mod review_snapshot_cli_tests {
-    use super::*;
-
-    #[test]
-    fn ha_active_passive_is_an_explicit_opt_in() {
-        let cli = Cli::try_parse_from([
-            "kavach-api",
-            "--pack",
-            "pack.yaml",
-            "--model",
-            "model.yaml",
-            "--ha-active-passive",
-        ])
-        .expect("parse HA opt-in");
-        assert!(cli.ha_active_passive);
-    }
-
-    #[test]
-    fn parses_repeated_previous_snapshot_keys() {
-        let cli = Cli::try_parse_from([
-            "kavach-api",
-            "--pack",
-            "pack.yaml",
-            "--model",
-            "model.yaml",
-            "--review-snapshot-previous-key",
-            "review-old=/keys/old.key",
-            "--review-snapshot-previous-key",
-            "review-older=/keys/older.key",
-        ])
-        .expect("parse CLI");
-        assert_eq!(
-            cli.review_snapshot_previous_keys,
-            ["review-old=/keys/old.key", "review-older=/keys/older.key"]
-        );
-    }
-
-    #[test]
-    fn parses_key_id_and_path_and_rejects_malformed_values() {
-        assert_eq!(
-            parse_review_snapshot_previous_key("old=/keys/old.key").expect("key spec"),
-            ("old".into(), PathBuf::from("/keys/old.key"))
-        );
-        for value in ["", "no-separator", "=path", "id="] {
-            assert!(parse_review_snapshot_previous_key(value).is_err());
-        }
-    }
-
-    #[test]
-    fn parses_repeated_previous_reference_vault_keys() {
-        let cli = Cli::try_parse_from([
-            "kavach-api",
-            "--pack",
-            "pack.yaml",
-            "--model",
-            "model.yaml",
-            "--reference-vault-previous-key",
-            "vault-old=/keys/vault-old.key",
-            "--reference-vault-previous-key",
-            "vault-older=/keys/vault-older.key",
-        ])
-        .expect("parse CLI");
-        assert_eq!(
-            cli.agents.reference_vault_previous_keys,
-            [
-                "vault-old=/keys/vault-old.key",
-                "vault-older=/keys/vault-older.key"
-            ]
-        );
-    }
-
-    #[test]
-    fn parses_reference_vault_key_id_and_path_and_rejects_malformed_values() {
-        assert_eq!(
-            parse_reference_vault_previous_key("old=/keys/old.key").expect("key spec"),
-            ("old".into(), PathBuf::from("/keys/old.key"))
-        );
-        for value in ["", "no-separator", "=path", "id="] {
-            assert!(parse_reference_vault_previous_key(value).is_err());
-        }
-    }
-}
-
 #[tokio::main]
 #[allow(clippy::too_many_lines)] // one startup sequence, read top to bottom
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -1010,7 +926,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             config.roles.tenant_id.clone(),
             stop_rx.clone(),
         )
-        .await?;
+        .await
+        .map_err(|_| std::io::Error::other("HA lease token could not be generated"))?;
         state = state.with_ha_fence(fence);
         Some(task)
     } else {
@@ -1064,7 +981,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let tls_ref = config.tls.as_ref();
     // One signal stops every listener. A listener stops accepting at once
     // and lets its requests finish.
-    let _ha_lease_task = ha_lease_task;
+    // REL-04: the lease task is supervised below. It ends only on stop or
+    // after fencing; any other end (panic, abort) must not leave a process
+    // that believes it holds the lease.
+    let ha_lease_exit = async move {
+        match ha_lease_task {
+            Some(task) => task.await,
+            None => std::future::pending().await,
+        }
+    };
     let _review_snapshot_cleanup =
         kavach_api::review_snapshot_cleanup::start(review_snapshot_store, stop_rx.clone());
     let _runtime_pointer_sync =
@@ -1124,20 +1049,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         )
     };
     tokio::pin!(servers);
-    let told_to_stop = tokio::select! {
+    tokio::pin!(ha_lease_exit);
+    let lease_task_ended = tokio::select! {
         served = &mut servers => {
             served?;
-            false
+            return Ok(());
         }
-        () = shutdown::termination() => true,
+        () = shutdown::termination() => None,
+        ended = &mut ha_lease_exit => Some(ended),
     };
-    if !told_to_stop {
-        return Ok(());
+    if let Some(ended) = &lease_task_ended {
+        // Readiness and every gated route answer 503 from here on.
+        stopping.ha_fence().fence();
+        stopping.metrics().observe_background_task_exit("ha_lease");
+        match ended {
+            Ok(()) => tracing::error!(
+                "HA lease task ended (lease lost or fenced); process is fenced and shutting down for a restart"
+            ),
+            Err(error) => tracing::error!(
+                %error,
+                "HA lease task died; process is fenced and shutting down for a restart"
+            ),
+        }
     }
 
-    shutdown::stop_and_checkpoint(servers.as_mut(), &stop_tx, grace, stopping.dataplane())
-        .await
-        .map_err(Into::into)
+    shutdown::stop_and_checkpoint(servers.as_mut(), &stop_tx, grace, stopping.dataplane()).await?;
+    if lease_task_ended.is_some() {
+        return Err(std::io::Error::other(
+            "HA lease task ended before shutdown; restart as standby",
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// Prints every violation and exits with `EX_CONFIG`; returns when there is
@@ -1243,4 +1186,88 @@ fn print_banner(
         insecure,
         pack_sha256
     );
+}
+
+#[cfg(test)]
+mod review_snapshot_cli_tests {
+    use super::*;
+
+    #[test]
+    fn ha_active_passive_is_an_explicit_opt_in() {
+        let cli = Cli::try_parse_from([
+            "kavach-api",
+            "--pack",
+            "pack.yaml",
+            "--model",
+            "model.yaml",
+            "--ha-active-passive",
+        ])
+        .expect("parse HA opt-in");
+        assert!(cli.ha_active_passive);
+    }
+
+    #[test]
+    fn parses_repeated_previous_snapshot_keys() {
+        let cli = Cli::try_parse_from([
+            "kavach-api",
+            "--pack",
+            "pack.yaml",
+            "--model",
+            "model.yaml",
+            "--review-snapshot-previous-key",
+            "review-old=/keys/old.key",
+            "--review-snapshot-previous-key",
+            "review-older=/keys/older.key",
+        ])
+        .expect("parse CLI");
+        assert_eq!(
+            cli.review_snapshot_previous_keys,
+            ["review-old=/keys/old.key", "review-older=/keys/older.key"]
+        );
+    }
+
+    #[test]
+    fn parses_key_id_and_path_and_rejects_malformed_values() {
+        assert_eq!(
+            parse_review_snapshot_previous_key("old=/keys/old.key").expect("key spec"),
+            ("old".into(), PathBuf::from("/keys/old.key"))
+        );
+        for value in ["", "no-separator", "=path", "id="] {
+            assert!(parse_review_snapshot_previous_key(value).is_err());
+        }
+    }
+
+    #[test]
+    fn parses_repeated_previous_reference_vault_keys() {
+        let cli = Cli::try_parse_from([
+            "kavach-api",
+            "--pack",
+            "pack.yaml",
+            "--model",
+            "model.yaml",
+            "--reference-vault-previous-key",
+            "vault-old=/keys/vault-old.key",
+            "--reference-vault-previous-key",
+            "vault-older=/keys/vault-older.key",
+        ])
+        .expect("parse CLI");
+        assert_eq!(
+            cli.agents.reference_vault_previous_keys,
+            [
+                "vault-old=/keys/vault-old.key",
+                "vault-older=/keys/vault-older.key"
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_reference_vault_key_id_and_path_and_rejects_malformed_values() {
+        assert_eq!(
+            parse_reference_vault_previous_key("old=/keys/old.key").expect("key spec"),
+            ("old".into(), PathBuf::from("/keys/old.key"))
+        );
+        for value in ["", "no-separator", "=path", "id="] {
+            assert!(parse_reference_vault_previous_key(value).is_err());
+        }
+    }
 }

@@ -21,6 +21,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ready": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Readiness for governed operator traffic. */
+        get: operations["getReadiness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/metrics": {
         parameters: {
             query?: never;
@@ -690,6 +707,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/sor/authority-updates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit a signed consent or contact-preference update.
+         * @description Not authenticated by a token: the compact authority-update JWS must
+         *     be signed by the configured source key for this tenant and system.
+         *     Consent grants, withdrawals and preference changes are stored in
+         *     Postgres. A withdrawal revokes matching active mandates atomically;
+         *     the response returns only the number revoked. Reference destinations
+         *     use `/v1/sor/reference-destinations`. These writes do not switch
+         *     mandate issuance or gateway reads away from their current fixtures.
+         */
+        post: operations["submitSignedAuthorityUpdate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sor/reference-destinations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit a signed destination update for the encrypted reference vault.
+         * @description Not authenticated by a token: the compact authority-update JWS must
+         *     be signed by the configured source key for this tenant and system.
+         *     The route is enabled only when the persistent vault and Postgres are
+         *     configured. Destination values are encrypted before persistence and
+         *     are never returned. Exact retries are idempotent. The gateway continues
+         *     to use the fixture resolver until current contact-preference enforcement
+         *     is wired.
+         */
+        post: operations["submitSignedReferenceDestination"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/config": {
         parameters: {
             query?: never;
@@ -810,6 +879,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/human-review/{record_id}/approval": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Records one exact-action HUMAN_REVIEW decision (D17).
+         * @description Requires a live reviewer session, Cedar permission and a fresh
+         *     session-bound step-up proof for the signed action. Approval creates a
+         *     short-lived release and execution ID; rejection records the decision
+         *     without permitting agent execution.
+         */
+        post: operations["decideHumanReview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/session": {
         parameters: {
             query?: never;
@@ -915,6 +1007,11 @@ export interface components {
         ProblemCode: "bad_request" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "rate_limited" | "unavailable" | "internal" | "not_forwardable" | "in_flight" | "no_passport" | "event_rejected" | "unprocessable" | "payload_too_large" | "unsupported_media_type" | "unknown_tool" | "invalid_envelope" | "unknown_parameter" | "missing_parameter" | "invalid_parameter" | "validation" | "model_mismatch" | "pack_not_effective";
         Health: {
             status: string;
+        };
+        Readiness: {
+            /** @constant */
+            status: "ready";
+            runtime_pointer_version: number;
         };
         ConsoleAuthConfig: {
             login_configured: boolean;
@@ -1509,6 +1606,13 @@ export interface components {
             revoked: string[];
             replayed: boolean;
         };
+        ReferenceDestinationUpdateResponse: {
+            replayed: boolean;
+        };
+        AuthorityUpdateResponse: {
+            replayed: boolean;
+            revoked_count?: number;
+        };
     };
     responses: {
         /** @description A redirect (to the identity provider, `/` or `/signin?error=<code>`), with no body. */
@@ -1683,6 +1787,30 @@ export interface operations {
                     "application/json": components["schemas"]["Health"];
                 };
             };
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getReadiness: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The process can serve the current governed runtime. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Readiness"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
         };
@@ -2826,6 +2954,96 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
+    submitSignedAuthorityUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description A compact authority-update JWS. */
+                    event: string;
+                };
+            };
+        };
+        responses: {
+            /** @description An exact retry of a previously stored update. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorityUpdateResponse"];
+                };
+            };
+            /** @description The signed authority update was stored. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorityUpdateResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["Unprocessable"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    submitSignedReferenceDestination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description A compact authority-update JWS. */
+                    event: string;
+                };
+            };
+        };
+        responses: {
+            /** @description An exact retry of a previously stored update. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReferenceDestinationUpdateResponse"];
+                };
+            };
+            /** @description The signed destination update was stored. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReferenceDestinationUpdateResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["Unprocessable"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     getConsoleAuthConfig: {
         parameters: {
             query?: never;
@@ -2948,6 +3166,51 @@ export interface operations {
                     "application/json": {
                         /** Format: uri */
                         authorization_url: string;
+                        /** Format: date-time */
+                        expires_at: string;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    decideHumanReview: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The console's CSRF header; must be `1`. */
+                "X-Kavach-Console": components["parameters"]["ConsoleHeader"];
+            };
+            path: {
+                record_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    decision: "approve" | "reject";
+                };
+            };
+        };
+        responses: {
+            /** @description The decision was recorded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        approval_id: string;
+                        execution_id: string | null;
+                        /** @enum {string} */
+                        decision: "approve" | "reject";
                         /** Format: date-time */
                         expires_at: string;
                     };

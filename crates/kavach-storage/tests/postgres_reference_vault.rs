@@ -60,6 +60,7 @@ fn trusted_now(now: chrono::DateTime<Utc>) -> TrustedNow {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // one update lifecycle: replay, rotation, source pinning, read back
 async fn signed_reference_updates_are_encrypted_atomic_and_source_pinned() {
     let Some((owner_url, runtime_url)) = isolated_database_urls().await else {
         return;
@@ -113,9 +114,9 @@ async fn signed_reference_updates_are_encrypted_atomic_and_source_pinned() {
     let token = jws::sign(&signer, "lms-1", TYP_AUTHORITY_UPDATE, &first)
         .await
         .unwrap();
-    let verified = verifier.verify(&token, trusted_now(now)).unwrap();
-    assert!(!writer.apply(&verified).await.unwrap().replayed);
-    assert!(writer.apply(&verified).await.unwrap().replayed);
+    let accepted = verifier.verify(&token, trusted_now(now)).unwrap();
+    assert!(!writer.apply(&accepted).await.unwrap().replayed);
+    assert!(writer.apply(&accepted).await.unwrap().replayed);
 
     let other_tenant_update = event("tenant-b", now, "destination-b-1", "lms", "+910000000010");
     let token = jws::sign(
