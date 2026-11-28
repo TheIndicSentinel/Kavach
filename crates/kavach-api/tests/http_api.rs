@@ -793,6 +793,105 @@ async fn change_requests_can_be_cancelled_rejected_and_expire() {
     assert_eq!(listed.as_array().unwrap().len(), 1);
 }
 
+/// P0.8 (TEN-01): change requests, their decisions and their audit rows live
+/// in the configured tenant, not a fixed `default`.
+#[tokio::test]
+async fn change_requests_use_the_configured_tenant() {
+    let (pack, model) = fixture_paths();
+    let mut roles = kavach_api::RolesConfig::default();
+    roles.tenant_id = "t2".into();
+    let config = ApiConfig {
+        require_hardening: false,
+        review_snapshot_key_file: None,
+        review_snapshot_previous_keys: Vec::new(),
+        review_snapshot_key_id: kavach_api::config::DEFAULT_REVIEW_SNAPSHOT_KEY_ID.into(),
+        pack_path: pack,
+        model_path: model,
+        hmac_secret: None,
+        evidence_store: EvidenceStoreKind::Memory,
+        access_control: AccessControlKind::None,
+        tls: None,
+        pack_sha256: None,
+        bootstrap_pack: false,
+        bootstrap_model: false,
+        pack_signers: None,
+        oidc: None,
+        insecure_dev: true,
+        mtls_principal_san: None,
+        change_ttl_seconds: 3600,
+        roles,
+        migration_database_url: None,
+        database_tls: kavach_api::DatabaseTls::development(),
+        database_pool_size: kavach_api::DEFAULT_POOL_SIZE,
+        dataplane: None,
+    };
+    let state = Arc::new(AppState::from_config(&config).await.expect("state"));
+    let app = router(state.clone());
+    let admin = as_principal("admin-1");
+
+    let (status, approved) = propose(
+        &app,
+        &admin,
+        "update_retention",
+        json!({ "evidence_retention_days": 90 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{approved}");
+    assert_eq!(approved["tenant_id"], "t2", "{approved}");
+    let (status, body) = approve(&app, &as_principal("admin-2"), &approved).await;
+    assert_eq!(status, StatusCode::OK, "approve in t2: {body}");
+
+    let (_, rejected) = propose(
+        &app,
+        &admin,
+        "update_retention",
+        json!({ "evidence_retention_days": 120 }),
+    )
+    .await;
+    let id = rejected["id"].as_str().unwrap();
+    let (status, body) = call(
+        &app,
+        "POST",
+        &format!("/v1/change-requests/{id}/reject"),
+        &as_principal("admin-2"),
+        Some(json!({ "reason": "not this quarter" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reject in t2: {body}");
+
+    let (status, listed) = call(&app, "GET", "/v1/change-requests", &admin, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let statuses: Vec<&str> = listed
+        .as_array()
+        .expect("a list of change requests")
+        .iter()
+        .map(|r| r["status"].as_str().unwrap_or_default())
+        .collect();
+    assert!(statuses.contains(&"applied") && statuses.contains(&"rejected"), "{listed}");
+
+    let actions = |tenant: &'static str| {
+        let state = state.clone();
+        async move {
+            state
+                .admin()
+                .list_audit(tenant, 50)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|e| e.action)
+                .collect::<Vec<_>>()
+        }
+    };
+    let in_t2 = actions("t2").await;
+    assert!(in_t2.iter().any(|a| a == "change_request_proposed"), "{in_t2:?}");
+    assert!(in_t2.iter().any(|a| a == "update_retention"), "{in_t2:?}");
+    let in_default = actions("default").await;
+    assert!(
+        !in_default.iter().any(|a| a == "change_request_proposed"),
+        "no change-request audit in default: {in_default:?}"
+    );
+}
+
 #[tokio::test]
 async fn supplier_controls_are_checked_at_proposal() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
