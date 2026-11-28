@@ -798,8 +798,10 @@ async fn change_requests_can_be_cancelled_rejected_and_expire() {
 #[tokio::test]
 async fn change_requests_use_the_configured_tenant() {
     let (pack, model) = fixture_paths();
-    let mut roles = kavach_api::RolesConfig::default();
-    roles.tenant_id = "t2".into();
+    let roles = kavach_api::RolesConfig {
+        tenant_id: "t2".into(),
+        ..kavach_api::RolesConfig::default()
+    };
     let config = ApiConfig {
         require_hardening: false,
         review_snapshot_key_file: None,
