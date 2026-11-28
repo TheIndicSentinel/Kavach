@@ -201,7 +201,7 @@ impl PostgresChangeStore {
             &commit.audit.tenant_id,
             &request.id,
             Decision {
-                status: status,
+                status,
                 by: &commit.approver,
                 by_key: &commit.approver_key,
                 outcome: &serde_json::json!({ "reason": reason }),
