@@ -867,7 +867,10 @@ async fn change_requests_use_the_configured_tenant() {
         .iter()
         .map(|r| r["status"].as_str().unwrap_or_default())
         .collect();
-    assert!(statuses.contains(&"applied") && statuses.contains(&"rejected"), "{listed}");
+    assert!(
+        statuses.contains(&"applied") && statuses.contains(&"rejected"),
+        "{listed}"
+    );
 
     let actions = |tenant: &'static str| {
         let state = state.clone();
@@ -883,7 +886,10 @@ async fn change_requests_use_the_configured_tenant() {
         }
     };
     let in_t2 = actions("t2").await;
-    assert!(in_t2.iter().any(|a| a == "change_request_proposed"), "{in_t2:?}");
+    assert!(
+        in_t2.iter().any(|a| a == "change_request_proposed"),
+        "{in_t2:?}"
+    );
     assert!(in_t2.iter().any(|a| a == "update_retention"), "{in_t2:?}");
     let in_default = actions("default").await;
     assert!(
