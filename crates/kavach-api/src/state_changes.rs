@@ -30,7 +30,6 @@ use crate::governance::RuntimeResponse;
 use crate::registry::pack_source_path;
 
 pub const DEFAULT_CHANGE_TTL_HOURS: u64 = 24;
-const TENANT: &str = "default";
 const NO_APPROVER: &str = "-";
 const MAX_REASON_CHARS: usize = 1000;
 
@@ -359,7 +358,7 @@ impl AppState {
         let now = Utc::now();
         let mut request = ChangeRequest {
             id: uuid::Uuid::new_v4().to_string(),
-            tenant_id: TENANT.into(),
+            tenant_id: self.tenant_id().into(),
             kind: proposal.kind,
             params: prepared.params,
             binding: prepared.binding,
