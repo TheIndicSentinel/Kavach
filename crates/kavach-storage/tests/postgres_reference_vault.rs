@@ -127,10 +127,10 @@ async fn signed_reference_updates_are_encrypted_atomic_and_source_pinned() {
     )
     .await
     .unwrap();
-    let verified = other_tenant_verifier
+    let other_tenant_accepted = other_tenant_verifier
         .verify(&token, trusted_now(now))
         .unwrap();
-    assert!(!writer.apply(&verified).await.unwrap().replayed);
+    assert!(!writer.apply(&other_tenant_accepted).await.unwrap().replayed);
 
     let history_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM authority_updates")
         .fetch_one(&runtime.pool)
