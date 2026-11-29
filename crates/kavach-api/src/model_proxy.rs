@@ -1,8 +1,9 @@
-//! Narrow, authenticated Ollama inference proxy (ADR-007).
+//! Ollama client behind the mandate-governed model route (ADR-007, D4).
 //!
-//! The agent supplies chat messages, never an upstream URL or model name.
-//! Prompts and completions are not logged. Business actions still go through
-//! the mandate-authorized tool gateway.
+//! Agents reach a model only through `POST /v1/models/{role}/invoke`, which
+//! records signed authorization evidence before the call. The agent supplies
+//! a prompt, never an upstream URL or model name. Prompts and completions are
+//! not logged.
 
 use std::time::Duration;
 use std::{net::IpAddr, str::FromStr};
@@ -22,7 +23,7 @@ pub enum ModelRole {
     Translation,
 }
 
-/// Strict request envelope for the future mandate-governed model route.
+/// Strict request envelope for the mandate-governed model route.
 /// `prompt` is transient input: callers must use [`Self::prompt_digest`] for
 /// authorization and evidence, and must not serialize or log this value.
 #[derive(Deserialize)]
@@ -246,10 +247,6 @@ impl OllamaProxy {
             return Err(ProxyError::ModelPinMismatch);
         }
         self.chat_with_model(digest, request).await
-    }
-
-    pub async fn chat(&self, role: ModelRole, request: &ChatRequest) -> Result<Value, ProxyError> {
-        self.chat_with_model(role.model(), request).await
     }
 
     async fn chat_with_model(

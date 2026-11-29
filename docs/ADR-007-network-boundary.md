@@ -38,7 +38,7 @@ ops_net
 - `kavach-dataplane` (gateway + authorization + broker, one process per ADR-002) is the **only** container attached to `agent_net`; it is also attached to `backend_net` and `ops_net` (to reach backends and model endpoints). No other container spans networks.
 - Agent containers have no route to `backend_net` or `ops_net` and no internet egress.
 - **Model endpoints are governed resources:** agents reach Ollama through the gateway, not directly (PRD D3 — one Resource Gateway for tools, APIs and models).
-- **Ollama inference surface:** the agent listener exposes only `POST /proxy/{role}/api/chat` when a fixed Ollama base URL is configured. Roles map to the selected model IDs; clients cannot provide an upstream URL, model ID, streaming option, or administrative endpoint. The route authenticates the agent token and requires a configured passport, caps request/response size and inference concurrency, and never logs prompt/completion content. This slice does not yet bind each inference to a mandate or append signed model-call evidence; those remain required before describing the full FR-13 workflow as complete.
+- **Ollama inference surface:** when a fixed Ollama base URL is configured, the agent listener exposes only `POST /v1/models/{role}/invoke`. Roles map to the pinned model manifests; clients cannot provide an upstream URL, model ID, streaming option, or administrative endpoint. The route authenticates the agent token, requires an active mandate, the passport's action grant and a Cedar permit, appends signed invocation evidence before the call and a digest-only outcome after it, caps request/response size and inference concurrency, and never logs prompt/completion content. The earlier identity-only `POST /proxy/{role}/api/chat` route was removed (D4, remediation P0.3); no agent route reaches the model without governance.
 - `POST /v1/sor/events` (ADR-004 §4) is exposed on `backend_net` only.
 
 ### 3. Agent authentication
@@ -49,7 +49,7 @@ ops_net
 
 ### 4. Secure defaults
 
-- Agent surfaces (`/mcp/*`, `/proxy/*`, `/v1/authorize`) **refuse to start** unless access control, identity validation and a non-test-double `CredentialBroker` are configured. There is no "access control off = allow" path for agents.
+- Agent surfaces (`/mcp/*`, `/v1/models/*`, `/v1/authorize`) **refuse to start** unless access control, identity validation and a non-test-double `CredentialBroker` are configured. There is no "access control off = allow" path for agents.
 - Existing `/v1/evaluate` behaviour is unchanged by this ADR. A follow-up requires an explicit `--insecure-dev` flag to run it without access control.
 
 ### 5. Resource Gateway

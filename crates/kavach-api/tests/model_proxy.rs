@@ -121,104 +121,75 @@ async fn local_manifest_digest_must_match_the_exact_approved_pin() {
     );
 }
 
-#[tokio::test]
-async fn authenticated_model_role_is_fixed_and_forwarded_to_chat_only() {
-    let (state, _, seen) = fixture(Router::new()).await;
-    let (status, body) = send(
-        agent_router(state),
-        "/proxy/collections/api/chat",
-        &[(
-            "authorization",
-            format!("Bearer {}", agent_token("collections-agent")),
-        )],
-        json!({"messages": [{"role":"user", "content":"synthetic prompt"}]}),
-    )
-    .await;
-    assert_eq!(status, axum::http::StatusCode::OK);
-    assert_eq!(body["message"]["content"], "ok");
-
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0]["model"], "granite3.3:2b");
-    assert_eq!(seen[0]["stream"], false);
-    assert_eq!(seen[0]["options"]["num_ctx"], 4096);
-    assert_eq!(seen[0]["options"]["num_predict"], 512);
+fn governed_body(mandate: &str, request_id: &str, prompt: &str) -> Value {
+    json!({
+        "mandate_id": mandate,
+        "request_id": request_id,
+        "subject_ref": SUBJECT,
+        "prompt": prompt
+    })
 }
 
 #[tokio::test]
-async fn model_proxy_requires_agent_auth_and_rejects_model_override() {
-    let (state, _, seen) = fixture(Router::new()).await;
+async fn governed_model_route_requires_agent_auth_and_rejects_model_override() {
+    let (state, _, seen, mandate) = fixture_with_model_mandate(Router::new()).await;
     let (status, _) = send(
         agent_router(state.clone()),
-        "/proxy/collections/api/chat",
+        "/v1/models/collections/invoke",
         &[],
-        json!({"messages": [{"role":"user", "content":"synthetic prompt"}]}),
+        governed_body(&mandate, "model-route-no-auth", "synthetic prompt"),
     )
     .await;
     assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
 
+    let mut body = governed_body(&mandate, "model-route-override", "synthetic prompt");
+    body["model"] = json!("unapproved");
     let (status, _) = send(
         agent_router(state),
-        "/proxy/collections/api/chat",
+        "/v1/models/collections/invoke",
         &[(
             "authorization",
             format!("Bearer {}", agent_token("collections-agent")),
         )],
-        json!({"model":"unapproved", "messages": [{"role":"user", "content":"synthetic prompt"}]}),
+        body,
     )
     .await;
-    assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
     assert!(seen.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn model_proxy_is_disabled_without_an_endpoint_and_bounds_request_size() {
+async fn governed_model_route_is_disabled_without_an_endpoint_and_bounds_request_size() {
     let config = config_for_gateway();
     let state = Arc::new(AppState::from_config(&config).await.unwrap());
     let (status, _) = send(
         agent_router(state),
-        "/proxy/collections/api/chat",
+        "/v1/models/collections/invoke",
         &[(
             "authorization",
             format!("Bearer {}", agent_token("collections-agent")),
         )],
-        json!({"messages": [{"role":"user", "content":"hi"}]}),
+        governed_body("any-mandate", "model-route-disabled", "hi"),
     )
     .await;
     assert_eq!(status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
 
-    let (state, _, seen) = fixture(Router::new()).await;
+    let (state, _, seen, mandate) = fixture_with_model_mandate(Router::new()).await;
     let (status, _) = send(
         agent_router(state),
-        "/proxy/collections/api/chat",
+        "/v1/models/collections/invoke",
         &[(
             "authorization",
             format!("Bearer {}", agent_token("collections-agent")),
         )],
-        json!({
-            "messages": [{"role":"user", "content":"x".repeat(20_000)}]
-        }),
+        governed_body(&mandate, "model-route-oversize", &"x".repeat(20_000)),
     )
     .await;
-    assert_eq!(status, axum::http::StatusCode::PAYLOAD_TOO_LARGE);
+    // Over the 16 KiB agent body limit. The governed route reports every
+    // body rejection as 400; an otherwise valid request is what proves the
+    // limit refused it.
+    assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
     assert!(seen.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn translation_role_uses_only_its_pinned_model() {
-    let (state, _, seen) = fixture(Router::new()).await;
-    let (status, _) = send(
-        agent_router(state),
-        "/proxy/translation/api/chat",
-        &[(
-            "authorization",
-            format!("Bearer {}", agent_token("translation-agent")),
-        )],
-        json!({"messages": [{"role":"user", "content":"synthetic text"}]}),
-    )
-    .await;
-    assert_eq!(status, axum::http::StatusCode::OK);
-    assert_eq!(seen.lock().unwrap()[0]["model"], "qwen2.5:1.5b");
 }
 
 #[tokio::test]

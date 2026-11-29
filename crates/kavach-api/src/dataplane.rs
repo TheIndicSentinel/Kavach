@@ -135,8 +135,8 @@ pub struct DataplaneConfig {
     /// CA certificates (PEM) trusted for provider TLS, besides the system
     /// roots (e.g. a private CA for internal providers).
     pub provider_ca: Option<PathBuf>,
-    /// Optional base URL for local Ollama. Agents access it only through the
-    /// authenticated `/proxy/*` listener.
+    /// Optional base URL for local Ollama. Agents reach it only through the
+    /// mandate-governed `POST /v1/models/{role}/invoke` route.
     pub ollama_endpoint: Option<String>,
     /// Signing keys held in an HSM, per role (`--hsm-*`); the other roles
     /// use their key directories.
@@ -1268,11 +1268,6 @@ impl Dataplane {
     /// ([`DataplaneConfig::agent_only`]).
     pub fn agent_only(&self) -> bool {
         self.agent_only
-    }
-
-    fn has_agent_passport(&self, agent_id: &str) -> bool {
-        self.passports
-            .contains(&(self.tenant.clone(), agent_id.to_string()))
     }
 
     /// Gateway calls in flight: an orderly stop drains them before its
@@ -2845,7 +2840,6 @@ pub fn agent_router(state: Arc<AppState>) -> Router {
         .route("/v1/authorize", post(authorize))
         .route("/v1/tools/{tool}", post(tool_call))
         .route("/v1/models/{role}/invoke", post(governed_model_chat))
-        .route("/proxy/{role}/api/chat", post(model_chat))
         .layer(DefaultBodyLimit::max(AGENT_BODY_LIMIT))
         .route(
             "/health",
@@ -3023,61 +3017,6 @@ async fn complete_governed_model(
             "model provider outcome is unknown; request was not retried",
         )),
     }
-}
-
-/// Authenticated chat inference through the configured local Ollama endpoint.
-/// The caller selects only a model role; the exact model id and upstream path
-/// are fixed. Prompts and completions are deliberately not logged.
-async fn model_chat(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Path(role): axum::extract::Path<String>,
-    headers: HeaderMap,
-    body: Result<StrictJson<crate::model_proxy::ChatRequest>, StrictJsonRejection>,
-) -> Result<Json<serde_json::Value>, Refusal> {
-    let dp = dataplane(&state)?;
-    let agent = authenticate_agent(dp, &headers)?;
-    if !dp.has_agent_passport(&agent.agent_id) {
-        return Err(refuse(StatusCode::FORBIDDEN, "agent has no passport"));
-    }
-    let Some(role) = crate::model_proxy::ModelRole::parse(&role) else {
-        return Err(refuse(StatusCode::NOT_FOUND, "unknown model role"));
-    };
-    let Some(proxy) = dp.model_proxy.as_ref() else {
-        return Err(crate::problem::Problem::for_status(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "model proxy is not configured",
-        ));
-    };
-    let StrictJson(request) = body.map_err(|error| {
-        let status = match error {
-            StrictJsonRejection::Json(rejection) => {
-                axum::response::IntoResponse::into_response(rejection).status()
-            }
-            StrictJsonRejection::RawValueKey => StatusCode::BAD_REQUEST,
-        };
-        refuse(status, "invalid model request")
-    })?;
-    request
-        .validate()
-        .map_err(|message| refuse(StatusCode::BAD_REQUEST, message))?;
-    let response = match proxy.chat(role, &request).await {
-        Ok(response) => response,
-        Err(crate::model_proxy::ProxyError::Busy) => {
-            return Err(crate::problem::Problem::for_status(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "model provider is busy",
-            ));
-        }
-        Err(error) => {
-            tracing::warn!(agent = %agent.agent_id, role = role.as_str(), error = ?error, "model gateway request failed");
-            return Err(crate::problem::Problem::for_status(
-                StatusCode::BAD_GATEWAY,
-                "model provider unavailable",
-            ));
-        }
-    };
-    tracing::info!(agent = %agent.agent_id, role = role.as_str(), "model gateway request completed");
-    Ok(Json(response))
 }
 
 /// Router for the system-of-record listener (backend network only).
