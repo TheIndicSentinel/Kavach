@@ -75,6 +75,11 @@ mkdir -p deploy/pilot-config
 #                                      crates/kavach-auth/policies/entities.example.json)
 scripts/pilot-db-tls.sh                   # Postgres TLS (or use your bank's PKI, below)
 docker compose -f deploy/docker-compose.pilot.yml up --build -d
+# First start creates the credit checkpoint signing key in the volume
+# kavach-pilot-checkpoint-keys (service checkpoint-key-init); keep that volume
+# with your backups. Its public key, for verifiers:
+docker compose -f deploy/docker-compose.pilot.yml run --rm --entrypoint kavach-keys \
+  checkpoint-key-init public-key --dir /var/lib/kavach/checkpoint-keys --kid kavach-checkpoint-1
 
 # Health (Cedar + OIDC in the pilot stack)
 curl -s -H "Authorization: Bearer ${PILOT_TOKEN}" http://localhost:8080/health
