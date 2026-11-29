@@ -22,9 +22,21 @@ version = 2
 # reveals nothing secret; Kavach holds no EC private key for tokens. Fixed only
 # in 0.7.6, which the p256/p384 0.13 line jsonwebtoken 10.4 uses cannot take.
 # Review when jsonwebtoken moves to p256 0.14, or if any code signs with EC.
+#
+# RUSTSEC-2026-0620 (curve25519-dalek 4.1.3, wrong scalar multiplication in
+# the AVX-512 backend): compiled via ed25519-dalek 2 (signing, verification)
+# and x25519-dalek 2. In 4.0.0-4.1.3 that backend exists only when the crate
+# is built with a nightly compiler; every shipped build uses the pinned stable
+# toolchain (rust-toolchain.toml 1.98.0, deploy/Dockerfile rust:1.98.0) and
+# sets no curve25519_dalek_backend cfg or target-cpu, so the serial/AVX2 code
+# runs. Only the fuzz workspace builds on nightly, and it ships nothing.
+# Fixed only in 5.1.0 (ed25519-dalek 3), which jsonwebtoken 10.4 cannot take.
+# Review when jsonwebtoken moves to ed25519-dalek 3 (then upgrade all three
+# dalek crates), by 2027-02-28, or if any build switches to nightly.
 ignore = [
     { id = "RUSTSEC-2023-0071", reason = "rsa via jsonwebtoken rust_crypto: public-key verification only, no private-key operations" },
     { id = "RUSTSEC-2026-0387", reason = "crypto-bigint via jsonwebtoken rust_crypto: ES256/ES384 verification on public inputs only" },
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 AVX-512 backend: compiled only on nightly; all shipped builds use pinned stable 1.98.0" },
 ]
 unmaintained = "none"
 
