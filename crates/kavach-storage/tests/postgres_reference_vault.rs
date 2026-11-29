@@ -277,7 +277,8 @@ async fn signed_reference_updates_are_encrypted_atomic_and_source_pinned() {
         .fetch_one(&runtime.pool)
         .await
         .unwrap();
-    assert_eq!(history_count, 2);
+    // Two tenant-a rows plus the tenant-b row written above.
+    assert_eq!(history_count, 3);
     assert_eq!(
         resolver
             .resolve(TENANT, SUBJECT, "sms")

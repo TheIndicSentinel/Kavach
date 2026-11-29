@@ -327,7 +327,8 @@ async fn signed_consent_grants_and_withdrawals_are_atomic_and_idempotent() {
         .fetch_one(&runtime.pool)
         .await
         .unwrap();
-    assert_eq!(history_count, 2);
+    // Two tenant-a rows plus the tenant-b row written above.
+    assert_eq!(history_count, 3);
 
     let consent_update_allowed: bool = sqlx::query_scalar(
         "SELECT has_table_privilege('kavach_runtime', 'consent_current', 'UPDATE')",
