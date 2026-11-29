@@ -66,11 +66,8 @@ fn world_with_model_actions(signer: TestSigner, model_actions: bool) -> World {
             template.actions.insert("invoke_collections_model".into());
         }
         for passport in &mut config.passports {
-            match passport.agent_id.as_str() {
-                "collections-agent" => {
-                    passport.actions.insert("invoke_collections_model".into());
-                }
-                _ => {}
+            if passport.agent_id == "collections-agent" {
+                passport.actions.insert("invoke_collections_model".into());
             }
         }
     }

@@ -770,6 +770,7 @@ fn check_bundle_record(
 ///   by a checkpoint at its start, in the bundle or kept by the operator.
 /// - The caller compares each file's bytes with the manifest's digest and
 ///   count; this checks what the lines say.
+#[allow(clippy::too_many_lines)] // one bundle, each check in file order, read top to bottom
 pub fn verify_bundle<R, O, C, Z>(
     manifest: &Manifest,
     records: R,

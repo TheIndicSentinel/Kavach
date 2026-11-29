@@ -786,6 +786,7 @@ impl<V: MandateVerifier, S: AgentEvidenceStore + AgentStateStore> AuthorizeCore<
     /// tenant-scoped passport grant, Cedar and current agent state, then
     /// appends the signed invocation record. The caller may forward only
     /// when the returned decision is PASS and `created` is true.
+    #[allow(clippy::too_many_lines)] // one model call, mandate to signed record, read top to bottom
     pub async fn authorize_model_invocation(
         &self,
         agent: &AgentIdentity,
