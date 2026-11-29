@@ -649,6 +649,8 @@ async fn nothing_is_kept_when_signing_fails<S: AgentEvidenceStore>(store: &S, cl
         .is_none());
 }
 
+/// P1.5: 64 parallel commits for one subject and day against a cap of 3 give
+/// exactly 3 allows, on every store (Postgres included).
 async fn cap_holds_under_concurrency<S: AgentEvidenceStore + 'static>(
     store: Arc<S>,
     signer: TestSigner,
@@ -656,7 +658,7 @@ async fn cap_holds_under_concurrency<S: AgentEvidenceStore + 'static>(
     let t = "ae-race";
     let signer = Arc::new(signer);
     let clock = Arc::new(FakeClock::synced_at(t0()));
-    let tasks: Vec<_> = (0..50)
+    let tasks: Vec<_> = (0..64)
         .map(|i| {
             let (store, signer, clock) =
                 (Arc::clone(&store), Arc::clone(&signer), Arc::clone(&clock));
@@ -683,7 +685,7 @@ async fn cap_holds_under_concurrency<S: AgentEvidenceStore + 'static>(
     assert_eq!(allows, 3, "exactly the cap");
     assert_eq!(store.contacts_on(t, SUBJECT, day()).await.unwrap(), 3);
     let records = store.records(t, 0).await.unwrap();
-    assert_eq!(records.len(), 50);
+    assert_eq!(records.len(), 64);
     verify_chain(&records, &signer.keys(), None, &[], t0()).expect("linear, signed chain");
 }
 
