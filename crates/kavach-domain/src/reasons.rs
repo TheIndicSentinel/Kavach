@@ -56,7 +56,7 @@ const PREFIXED: [Reason; 5] = [
 ];
 
 /// Every other code, by exact name.
-const EXACT: [Reason; 42] = [
+const EXACT: [Reason; 43] = [
     // Agent policies: decision words.
     r("authorized", "The agent policies permit this action under the mandate.", ""),
     r("forbidden", "An agent policy forbids this action; the policy ids listed with it say which.", "See the policy ids listed alongside."),
@@ -94,6 +94,7 @@ const EXACT: [Reason; 42] = [
     r("release_not_authorised", "An approval was released for this call, but the agent policies no longer allow it even with the approval: the mandate, the agent's state or the call changed since review.", "Check the mandate and the agent's state; a new review is needed if the call is still wanted."),
     r("policy_evaluation_error", "The agent policies could not be evaluated.", "Report it: this is a fault, not a decision about the call."),
     r("passport_action_not_granted", "The agent's passport does not grant this model action, so the model was not called.", "Issue the agent a passport that grants the action, or use an agent whose passport does."),
+    r("task_tainted", "The task carries untrusted input (a governed model's output, external or user content) since its first mark; the mark never clears for the mandate.", "A critical action needs approval of this exact action; a fresh task needs a new mandate."),
     r("request_id_conflict", "The request_id was already used for a different call.", "Use a new request_id for a different call."),
     r("connect_failed", "The resource provider could not be reached; nothing was sent.", "Check the provider and retry."),
     r("timeout_after_send", "The provider did not answer in time after the request was sent; whether it acted is unknown.", "Check with the provider before retrying: the call is never run again automatically."),
