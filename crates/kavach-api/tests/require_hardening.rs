@@ -15,7 +15,7 @@ use agent_fixture::{config, owner_only, write_providers};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use kavach_api::dataplane::TestClock;
-use kavach_api::hardening::{origin_of, refusal, violations, Violation};
+use kavach_api::hardening::{loopback_violations, origin_of, refusal, violations, Violation};
 use kavach_api::relaxations::Relaxation;
 use kavach_api::signing::{HsmConfig, HsmRole};
 use kavach_api::{ApiConfig, AppState, EvidenceStoreKind, TlsConfig};
@@ -224,7 +224,13 @@ fn dp(api: &mut ApiConfig) -> &mut kavach_api::dataplane::DataplaneConfig {
 
 fn switch_on(r: Relaxation, api: &mut ApiConfig) -> Vec<Relaxation> {
     match r {
-        Relaxation::InsecureDev | Relaxation::PrincipalHeader => api.insecure_dev = true,
+        Relaxation::InsecureDev => api.insecure_dev = true,
+        // The header is accepted only when no token or certificate names
+        // the principal.
+        Relaxation::PrincipalHeader => {
+            api.insecure_dev = true;
+            api.oidc = None;
+        }
         Relaxation::AccessControlNone => api.access_control = kavach_api::AccessControlKind::None,
         Relaxation::WeakerDatabaseTls => {
             api.database_tls = kavach_api::DatabaseTls::development();
@@ -266,6 +272,117 @@ fn every_relaxation_is_refused() {
             r.as_str()
         );
     }
+}
+
+#[test]
+fn insecure_dev_does_not_accept_the_header_when_a_token_source_is_configured() {
+    let mut api = hardened();
+    api.insecure_dev = true;
+    let found = violations(&api, &[]);
+    assert!(found.contains(&Violation::Relaxed(Relaxation::InsecureDev)));
+    assert!(
+        !found.contains(&Violation::Relaxed(Relaxation::PrincipalHeader)),
+        "OIDC names the principal, so the header is off: {found:?}"
+    );
+    api.oidc = None;
+    let found = violations(&api, &[]);
+    assert!(found.contains(&Violation::Relaxed(Relaxation::PrincipalHeader)));
+}
+
+fn addr(s: &str) -> std::net::SocketAddr {
+    s.parse().unwrap()
+}
+
+#[test]
+fn a_hardened_configuration_may_listen_on_every_interface() {
+    let api = hardened();
+    assert_eq!(
+        loopback_violations(&api, &[addr("0.0.0.0:8080"), addr("[::]:50051")]),
+        vec![]
+    );
+}
+
+#[test]
+fn the_principal_header_is_refused_on_a_listener_that_is_not_loopback() {
+    let mut api = hardened();
+    switch_on(Relaxation::PrincipalHeader, &mut api);
+    let found = loopback_violations(&api, &[addr("127.0.0.1:8080"), addr("0.0.0.0:50051")]);
+    assert_eq!(
+        found,
+        vec![Violation::NotLoopback {
+            relaxation: Relaxation::PrincipalHeader,
+            listener: addr("0.0.0.0:50051"),
+        }]
+    );
+    assert_eq!(found[0].name(), "loopback");
+}
+
+#[test]
+fn access_control_none_is_refused_on_every_listener_that_is_not_loopback() {
+    let mut api = hardened();
+    api.access_control = kavach_api::AccessControlKind::None;
+    let found = loopback_violations(
+        &api,
+        &[addr("10.0.0.5:8080"), addr("[::1]:50051"), addr("[::]:8091")],
+    );
+    assert_eq!(
+        found,
+        vec![
+            Violation::NotLoopback {
+                relaxation: Relaxation::AccessControlNone,
+                listener: addr("10.0.0.5:8080"),
+            },
+            Violation::NotLoopback {
+                relaxation: Relaxation::AccessControlNone,
+                listener: addr("[::]:8091"),
+            },
+        ]
+    );
+}
+
+#[test]
+fn unauthenticated_paths_on_loopback_listeners_pass_the_loopback_rule() {
+    let mut api = hardened();
+    switch_on(Relaxation::PrincipalHeader, &mut api);
+    api.access_control = kavach_api::AccessControlKind::None;
+    assert_eq!(
+        loopback_violations(&api, &[addr("127.0.0.1:8080"), addr("[::1]:50051")]),
+        vec![]
+    );
+}
+
+#[test]
+fn other_relaxations_are_not_subject_to_the_loopback_rule() {
+    // Dev keys, the memory store and insecure-dev with OIDC: relaxed, but
+    // no request is accepted without a verified principal.
+    let mut api = hardened();
+    api.insecure_dev = true;
+    api.evidence_store = EvidenceStoreKind::Memory;
+    dp(&mut api).evidence_key_id = "dev-evidence-1".into();
+    assert_eq!(loopback_violations(&api, &[addr("0.0.0.0:8080")]), vec![]);
+}
+
+#[test]
+fn a_loopback_refusal_says_allow_relaxed_does_not_lift_it() {
+    let found = vec![Violation::NotLoopback {
+        relaxation: Relaxation::PrincipalHeader,
+        listener: addr("0.0.0.0:8080"),
+    }];
+    let text = refusal("kavach-api", &found);
+    assert!(text.contains("loopback: "), "{text}");
+    assert!(text.contains("principal_header"), "{text}");
+    assert!(text.contains("0.0.0.0:8080"), "{text}");
+    assert!(text.contains("--allow-relaxed does not lift"), "{text}");
+}
+
+#[test]
+fn a_relaxation_refusal_names_allow_relaxed() {
+    let text = refusal(
+        "kavach-api",
+        &[Violation::Relaxed(Relaxation::MemoryEvidenceStore)],
+    );
+    assert!(text.contains("--allow-relaxed"), "{text}");
+    assert!(!text.contains("without --require-hardening"), "{text}");
 }
 
 #[test]
