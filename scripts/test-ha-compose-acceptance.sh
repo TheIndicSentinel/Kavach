@@ -106,9 +106,21 @@ initial_holder=${initial%%|*}
 initial_epoch=${initial#*|}
 [[ "$initial_epoch" == 1 ]] || { printf 'expected initial lease epoch 1, got %s\n' "$initial" >&2; exit 1; }
 
-# Stopping only the API container models process loss; Postgres and the
-# standby remain live. Promotion must change holder and advance the epoch.
-"${COMPOSE[@]}" stop kavach-api >/dev/null
+# Both APIs start together, so either may win the first lease: stop the one
+# that holds it. Stopping only that container models process loss; Postgres
+# and the other API remain live. Promotion must change holder and advance the
+# epoch.
+acquired() { "${COMPOSE[@]}" logs --no-color "$1" | grep -c 'active API lease acquired' || true; }
+if [[ "$(acquired kavach-api)" == 1 && "$(acquired kavach-api-standby)" == 0 ]]; then
+  active=kavach-api survivor_port=$KAVACH_HA_STANDBY_HTTP_PORT
+elif [[ "$(acquired kavach-api)" == 0 && "$(acquired kavach-api-standby)" == 1 ]]; then
+  active=kavach-api-standby survivor_port=$KAVACH_HTTP_PORT
+else
+  echo 'expected exactly one API to hold the first lease' >&2
+  "${COMPOSE[@]}" logs --no-color kavach-api kavach-api-standby >&2 || true
+  exit 1
+fi
+"${COMPOSE[@]}" stop "$active" >/dev/null
 promoted=""
 for _ in $(seq 1 40); do
   promoted=$(lease 2>/dev/null || true)
@@ -121,11 +133,11 @@ done
   exit 1
 }
 
-# Both published HTTP listeners should respond once; the stopped active may
-# refuse connection, while the promoted standby must be live.
+# The stopped active may refuse connection, while the promoted API must be
+# live.
 for _ in $(seq 1 20); do
-  if curl --silent --output /dev/null --max-time 2 "http://127.0.0.1:${KAVACH_HA_STANDBY_HTTP_PORT}/health"; then break; fi
+  if curl --silent --output /dev/null --max-time 2 "http://127.0.0.1:${survivor_port}/health"; then break; fi
   sleep 1
 done
-curl --silent --output /dev/null --max-time 2 "http://127.0.0.1:${KAVACH_HA_STANDBY_HTTP_PORT}/health"
-printf 'HA Compose acceptance passed: lease moved from %s to %s\n' "$initial" "$promoted"
+curl --silent --output /dev/null --max-time 2 "http://127.0.0.1:${survivor_port}/health"
+printf 'HA Compose acceptance passed: %s stopped, lease moved from %s to %s\n' "$active" "$initial" "$promoted"
