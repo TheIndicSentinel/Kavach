@@ -136,8 +136,8 @@ pub struct DataplaneConfig {
     /// CA certificates (PEM) trusted for provider TLS, besides the system
     /// roots (e.g. a private CA for internal providers).
     pub provider_ca: Option<PathBuf>,
-    /// Optional base URL for local Ollama. Agents access it only through the
-    /// authenticated `/proxy/*` listener.
+    /// Optional base URL for local Ollama. Agents reach it only through the
+    /// mandate-governed `POST /v1/models/{role}/invoke` route.
     pub ollama_endpoint: Option<String>,
     /// Signing keys held in an HSM, per role (`--hsm-*`); the other roles
     /// use their key directories.
@@ -817,7 +817,7 @@ impl CheckpointStore for EvidenceBackend {
 /// Builds the writer for a Postgres credit-only deployment. It deliberately
 /// uses the same tenant-scoped evidence adapter, trusted clock and checkpoint
 /// chain as the writer enabled alongside the agent surfaces.
-pub async fn build_credit_checkpointer(
+pub fn build_credit_checkpointer(
     config: &CreditCheckpointConfig,
     pool: &StoragePool,
     tenant_id: &str,
@@ -1167,6 +1167,7 @@ impl Dataplane {
 
     /// Builds the agent surfaces. Without `insecure_dev`, refuses the
     /// development stand-ins (memory stores, an unreadable kernel clock).
+    #[allow(clippy::too_many_lines)] // one linear wiring of every agent surface
     pub async fn build(
         config: &DataplaneConfig,
         pool: Option<&StoragePool>,
@@ -1350,11 +1351,6 @@ impl Dataplane {
         self.agent_only
     }
 
-    fn has_agent_passport(&self, agent_id: &str) -> bool {
-        self.passports
-            .contains(&(self.tenant.clone(), agent_id.to_string()))
-    }
-
     /// Gateway calls in flight: an orderly stop drains them before its
     /// final checkpoint.
     pub fn in_flight(&self) -> &Arc<crate::shutdown::InFlight> {
@@ -1396,6 +1392,12 @@ impl Dataplane {
 
     pub fn core(&self) -> &Arc<AuthorizeCore<Arc<Mandates>, EvidenceBackend>> {
         &self.core
+    }
+
+    /// The stack's trusted time: the clock evidence records carry (a fixed
+    /// development clock or a test clock where one is configured).
+    pub fn now(&self) -> DateTime<Utc> {
+        self.clock.now().utc
     }
 
     /// Loads a D17 review record using this dataplane's configured tenant.
@@ -2742,6 +2744,66 @@ async fn revoke_by_event(
 /// Router for the agent listener (`--agent-listen`, the only listener on the
 /// agent network): agent routes and liveness — never operator, admin,
 /// change-request, metrics or system-of-record routes (ADR-007).
+/// Consumes the release named by `request`, only if it matches this
+/// authenticated caller's extracted action. Missing, expired or unavailable
+/// releases leave the original HUMAN_REVIEW request untouched and therefore
+/// non-forwardable.
+async fn consume_release(
+    state: &AppState,
+    dp: &Dataplane,
+    agent: &AgentIdentity,
+    request: &ToolRequest,
+    call: &kavach_dataplane::ToolCall,
+) -> Option<kavach_ports::ReviewReleaseRecord> {
+    let (Some(approval_id), Some(execution_id), Some(now)) = (
+        request.approval_id.as_deref(),
+        request.execution_id.as_deref(),
+        dp.core.trusted_now(),
+    ) else {
+        return None;
+    };
+    let action_hash = dp.core.review_action_digest(agent, call).ok()?;
+    state
+        .review_approval_store()
+        .release(&dp.tenant, approval_id, execution_id, &action_hash, now)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// One log line per gateway call: its decision and outcome, or why it was
+/// refused. Names the registry's tool, never the caller's path text.
+fn log_gateway_result(
+    tool_label: &str,
+    agent: &AgentIdentity,
+    result: &Result<GatewayReply, GatewayError>,
+) {
+    match result {
+        Ok(reply) => {
+            tracing::info!(
+            tool = %tool_label,
+            agent = %agent.agent_id,
+            request_id = %reply.request_id,
+            record_id = reply.record_id.as_deref().unwrap_or("-"),
+            decision = ?reply.decision,
+            outcome = reply.outcome.map_or("none", kavach_ports::agent_evidence::Outcome::as_str),
+            outcome_reason = reply.outcome_reason.as_deref().unwrap_or("-"),
+            replayed = reply.replayed,
+            outcome_recorded = reply.outcome_recorded,
+            "gateway call"
+            );
+        }
+        Err(error) => {
+            tracing::info!(
+                tool = %tool_label,
+                agent = %agent.agent_id,
+                refused = error_kind(error),
+                "gateway call refused"
+            );
+        }
+    }
+}
+
 /// `POST /v1/tools/{tool}`: decides and records. Proposal-trust tools stop
 /// there; external-effect tools (allow, first call only) resolve, obtain a
 /// credential, forward once and record the outcome. The reply is an allowlist
@@ -2777,27 +2839,7 @@ pub async fn tool_call(
     let task_tainted =
         require_task_taint(dp.task_tainted_for_agent(&agent.agent_id, &checked_call.mandate_id))
             .await?;
-    // Consume only a release matching this authenticated caller's extracted
-    // action. Missing, expired or unavailable releases leave the original
-    // HUMAN_REVIEW request untouched and therefore non-forwardable.
-    let release = match (
-        request.approval_id.as_deref(),
-        request.execution_id.as_deref(),
-        dp.core.trusted_now(),
-    ) {
-        (Some(approval_id), Some(execution_id), Some(now)) => {
-            match dp.core.review_action_digest(&agent, &checked_call) {
-                Ok(action_hash) => state
-                    .review_approval_store()
-                    .release(&dp.tenant, approval_id, execution_id, &action_hash, now)
-                    .await
-                    .ok()
-                    .flatten(),
-                Err(_) => None,
-            }
-        }
-        _ => None,
-    };
+    let release = consume_release(&state, dp, &agent, &request, &checked_call).await;
     if release.is_none() {
         // Do not key an unapproved HUMAN_REVIEW retry by execution id.
         request.approval_id = None;
@@ -2850,30 +2892,7 @@ pub async fn tool_call(
             ));
         }
     };
-    match &result {
-        Ok(reply) => {
-            tracing::info!(
-            tool = %tool_label,
-            agent = %agent.agent_id,
-            request_id = %reply.request_id,
-            record_id = reply.record_id.as_deref().unwrap_or("-"),
-            decision = ?reply.decision,
-            outcome = reply.outcome.map_or("none", kavach_ports::agent_evidence::Outcome::as_str),
-            outcome_reason = reply.outcome_reason.as_deref().unwrap_or("-"),
-            replayed = reply.replayed,
-            outcome_recorded = reply.outcome_recorded,
-            "gateway call"
-            );
-        }
-        Err(error) => {
-            tracing::info!(
-                tool = %tool_label,
-                agent = %agent.agent_id,
-                refused = error_kind(error),
-                "gateway call refused"
-            );
-        }
-    }
+    log_gateway_result(&tool_label, &agent, &result);
     persist_gateway_review_snapshot(&state, dp, &agent, &review_tool, review_request, &result)
         .await?;
     match result {
@@ -2967,7 +2986,7 @@ async fn persist_review_snapshot(
         ));
     }
     let expires_at = record.payload.ts + chrono::Duration::seconds(REVIEW_SNAPSHOT_TTL_SECONDS);
-    let now = Utc::now();
+    let now = dataplane.now();
     if expires_at <= now {
         return Err(PortError::rejected(
             "review snapshot lifetime already expired",
@@ -3003,7 +3022,6 @@ pub fn agent_router(state: Arc<AppState>) -> Router {
         .route("/v1/authorize", post(authorize))
         .route("/v1/tools/{tool}", post(tool_call))
         .route("/v1/models/{role}/invoke", post(governed_model_chat))
-        .route("/proxy/{role}/api/chat", post(model_chat))
         .layer(DefaultBodyLimit::max(AGENT_BODY_LIMIT))
         .route(
             "/health",
@@ -3215,61 +3233,6 @@ async fn complete_governed_model(
             "model provider outcome is unknown; request was not retried",
         )),
     }
-}
-
-/// Authenticated chat inference through the configured local Ollama endpoint.
-/// The caller selects only a model role; the exact model id and upstream path
-/// are fixed. Prompts and completions are deliberately not logged.
-async fn model_chat(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Path(role): axum::extract::Path<String>,
-    headers: HeaderMap,
-    body: Result<StrictJson<crate::model_proxy::ChatRequest>, StrictJsonRejection>,
-) -> Result<Json<serde_json::Value>, Refusal> {
-    let dp = dataplane(&state)?;
-    let agent = authenticate_agent(dp, &headers)?;
-    if !dp.has_agent_passport(&agent.agent_id) {
-        return Err(refuse(StatusCode::FORBIDDEN, "agent has no passport"));
-    }
-    let Some(role) = crate::model_proxy::ModelRole::parse(&role) else {
-        return Err(refuse(StatusCode::NOT_FOUND, "unknown model role"));
-    };
-    let Some(proxy) = dp.model_proxy.as_ref() else {
-        return Err(crate::problem::Problem::for_status(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "model proxy is not configured",
-        ));
-    };
-    let StrictJson(request) = body.map_err(|error| {
-        let status = match error {
-            StrictJsonRejection::Json(rejection) => {
-                axum::response::IntoResponse::into_response(rejection).status()
-            }
-            StrictJsonRejection::RawValueKey => StatusCode::BAD_REQUEST,
-        };
-        refuse(status, "invalid model request")
-    })?;
-    request
-        .validate()
-        .map_err(|message| refuse(StatusCode::BAD_REQUEST, message))?;
-    let response = match proxy.chat(role, &request).await {
-        Ok(response) => response,
-        Err(crate::model_proxy::ProxyError::Busy) => {
-            return Err(crate::problem::Problem::for_status(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "model provider is busy",
-            ));
-        }
-        Err(error) => {
-            tracing::warn!(agent = %agent.agent_id, role = role.as_str(), error = ?error, "model gateway request failed");
-            return Err(crate::problem::Problem::for_status(
-                StatusCode::BAD_GATEWAY,
-                "model provider unavailable",
-            ));
-        }
-    };
-    tracing::info!(agent = %agent.agent_id, role = role.as_str(), "model gateway request completed");
-    Ok(Json(response))
 }
 
 /// Router for the system-of-record listener (backend network only).

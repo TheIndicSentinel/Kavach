@@ -56,7 +56,7 @@ const PREFIXED: [Reason; 5] = [
 ];
 
 /// Every other code, by exact name.
-const EXACT: [Reason; 38] = [
+const EXACT: [Reason; 42] = [
     // Agent policies: decision words.
     r("authorized", "The agent policies permit this action under the mandate.", ""),
     r("forbidden", "An agent policy forbids this action; the policy ids listed with it say which.", "See the policy ids listed alongside."),
@@ -68,6 +68,8 @@ const EXACT: [Reason; 38] = [
     r("permit-place-call", "Permits placing a call under the mandate.", ""),
     r("permit-propose-plan", "Permits proposing a repayment plan under the mandate.", ""),
     r("permit-update-status", "Permits updating the case status under the mandate.", ""),
+    r("permit-invoke-collections-model", "Permits invoking the pinned collections model under the mandate.", ""),
+    r("permit-invoke-translation-model", "Permits invoking the pinned translation model under the mandate.", ""),
     // Agent policies: forbids.
     r("subject-binding", "The call is about a different borrower than the mandate's.", "Act only on the mandate's own subject; another borrower needs its own mandate."),
     r("fields-within-mandate", "The call asks for fields the mandate does not cover.", "Request only the mandate's data fields."),
@@ -89,7 +91,9 @@ const EXACT: [Reason; 38] = [
     r("mandate_invalid", "The mandate did not verify: unknown, expired, revoked, or its chain is broken.", "Act under a current mandate; check `kavach sor event` or the system of record."),
     r("trusted_time_unavailable", "Trusted time was not available or not synchronised within the limit, so nothing time-bound could be decided.", "Fix the clock synchronisation (NTP or chrony)."),
     r("dependency_unavailable", "A dependency (the evidence store, the mandate store) did not answer, so the call was blocked.", "Check the dependency and retry with the same request_id."),
+    r("release_not_authorised", "An approval was released for this call, but the agent policies no longer allow it even with the approval: the mandate, the agent's state or the call changed since review.", "Check the mandate and the agent's state; a new review is needed if the call is still wanted."),
     r("policy_evaluation_error", "The agent policies could not be evaluated.", "Report it: this is a fault, not a decision about the call."),
+    r("passport_action_not_granted", "The agent's passport does not grant this model action, so the model was not called.", "Issue the agent a passport that grants the action, or use an agent whose passport does."),
     r("request_id_conflict", "The request_id was already used for a different call.", "Use a new request_id for a different call."),
     r("connect_failed", "The resource provider could not be reached; nothing was sent.", "Check the provider and retry."),
     r("timeout_after_send", "The provider did not answer in time after the request was sent; whether it acted is unknown.", "Check with the provider before retrying: the call is never run again automatically."),

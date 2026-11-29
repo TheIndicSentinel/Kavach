@@ -4,28 +4,62 @@ ALTER TABLE decision_events
     ADD COLUMN partition_id INTEGER NOT NULL DEFAULT 0,
     ADD COLUMN seq BIGINT;
 
-CREATE TEMP TABLE decision_event_sequence_backfill ON COMMIT DROP AS
-WITH RECURSIVE chain_walk AS (
-    SELECT de.tenant_id, de.evidence_id, de.hash, 1::BIGINT AS seq,
-           ARRAY[de.hash]::TEXT[] AS seen_hashes
-    FROM decision_events de
-    WHERE de.prev_hash = repeat('0', 64)
-    UNION ALL
-    SELECT next_event.tenant_id, next_event.evidence_id, next_event.hash,
-           chain_walk.seq + 1, chain_walk.seen_hashes || next_event.hash
-    FROM chain_walk
-    JOIN decision_events next_event
-      ON next_event.tenant_id = chain_walk.tenant_id
-     AND next_event.prev_hash = chain_walk.hash
-    WHERE NOT next_event.hash = ANY(chain_walk.seen_hashes)
-)
-SELECT tenant_id, evidence_id, seq FROM chain_walk;
+-- DATA-06: walk each tenant's chain once, from genesis, through an indexed
+-- copy of its links: one index lookup per event, so the backfill is linear
+-- in the number of events. Rewritten in place before release (decision D6).
+CREATE TEMP TABLE decision_event_links ON COMMIT DROP AS
+    SELECT tenant_id, evidence_id, prev_hash, hash FROM decision_events;
+CREATE INDEX decision_event_links_by_prev ON decision_event_links (tenant_id, prev_hash);
+ANALYZE decision_event_links;
+
+CREATE TEMP TABLE decision_event_sequence_backfill (
+    tenant_id TEXT NOT NULL,
+    evidence_id TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    seq BIGINT NOT NULL
+) ON COMMIT DROP;
 
 DO $migration$
+DECLARE
+    chain_tenant TEXT;
+    tenant_events BIGINT;
+    tip TEXT;
+    position BIGINT;
+    next_link RECORD;
 BEGIN
+    -- A fork: two events extend the same predecessor.
+    IF EXISTS (
+        SELECT 1 FROM decision_event_links
+        GROUP BY tenant_id, prev_hash HAVING count(*) > 1
+    ) THEN
+        RAISE EXCEPTION 'decision event chains are forked, cyclic, or disconnected; partition migration refused';
+    END IF;
+
+    FOR chain_tenant, tenant_events IN
+        SELECT tenant_id, count(*) FROM decision_event_links GROUP BY tenant_id
+    LOOP
+        tip := repeat('0', 64);
+        position := 0;
+        LOOP
+            SELECT evidence_id, hash INTO next_link
+            FROM decision_event_links
+            WHERE tenant_id = chain_tenant AND prev_hash = tip;
+            EXIT WHEN NOT FOUND;
+            position := position + 1;
+            -- More steps than events means the walk re-entered the chain.
+            IF position > tenant_events THEN
+                RAISE EXCEPTION 'decision event chains are forked, cyclic, or disconnected; partition migration refused';
+            END IF;
+            INSERT INTO decision_event_sequence_backfill (tenant_id, evidence_id, hash, seq)
+            VALUES (chain_tenant, next_link.evidence_id, next_link.hash, position);
+            tip := next_link.hash;
+        END LOOP;
+    END LOOP;
+
+    -- Every event was reached exactly once.
     IF (SELECT count(*) FROM decision_event_sequence_backfill)
          <> (SELECT count(*) FROM decision_events)
-       OR (SELECT count(DISTINCT evidence_id) FROM decision_event_sequence_backfill)
+       OR (SELECT count(DISTINCT (tenant_id, evidence_id)) FROM decision_event_sequence_backfill)
          <> (SELECT count(*) FROM decision_events) THEN
         RAISE EXCEPTION 'decision event chains are forked, cyclic, or disconnected; partition migration refused';
     END IF;
@@ -35,9 +69,8 @@ BEGIN
         FROM evidence_chain_meta meta
         WHERE meta.id = 1
           AND meta.head_hash IS DISTINCT FROM COALESCE(
-              (SELECT de.hash
+              (SELECT numbered.hash
                FROM decision_event_sequence_backfill numbered
-               JOIN decision_events de USING (tenant_id, evidence_id)
                WHERE numbered.tenant_id = meta.tenant_id
                ORDER BY numbered.seq DESC LIMIT 1),
               repeat('0', 64))
@@ -117,7 +150,9 @@ BEGIN
     GRANT SELECT, INSERT ON authority_updates TO kavach_runtime;
     GRANT SELECT, INSERT, UPDATE ON consent_current TO kavach_runtime;
     GRANT SELECT, INSERT, UPDATE ON contact_preference_current TO kavach_runtime;
-    GRANT SELECT ON reference_destinations TO kavach_runtime;
+    GRANT SELECT, INSERT ON reference_destinations TO kavach_runtime;
+    GRANT UPDATE (version, format_version, key_id, nonce, ciphertext, update_id,
+        source_occurred_at, updated_at) ON reference_destinations TO kavach_runtime;
 
     EXECUTE format('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA %I TO kavach_runtime',
         current_schema());

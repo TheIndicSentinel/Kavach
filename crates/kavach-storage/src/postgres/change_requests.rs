@@ -95,11 +95,13 @@ impl PostgresChangeStore {
             &mut tx,
             &close.audit.tenant_id,
             &request.id,
-            close.status,
-            &close.by,
-            &close.by_key,
-            &close.outcome,
-            close.now,
+            Decision {
+                status: close.status,
+                by: &close.by,
+                by_key: &close.by_key,
+                outcome: &close.outcome,
+                now: close.now,
+            },
         )
         .await?;
         insert_audit(&mut *tx, &close.audit).await.map_err(io)?;
@@ -172,11 +174,13 @@ impl PostgresChangeStore {
             &mut tx,
             &commit.audit.tenant_id,
             &request.id,
-            ChangeStatus::Applied,
-            &commit.approver,
-            &commit.approver_key,
-            &commit.outcome,
-            commit.now,
+            Decision {
+                status: ChangeStatus::Applied,
+                by: &commit.approver,
+                by_key: &commit.approver_key,
+                outcome: &commit.outcome,
+                now: commit.now,
+            },
         )
         .await?;
         tx.commit().await.map_err(io)?;
@@ -196,11 +200,13 @@ impl PostgresChangeStore {
             &mut tx,
             &commit.audit.tenant_id,
             &request.id,
-            status,
-            &commit.approver,
-            &commit.approver_key,
-            &serde_json::json!({ "reason": reason }),
-            commit.now,
+            Decision {
+                status,
+                by: &commit.approver,
+                by_key: &commit.approver_key,
+                outcome: &serde_json::json!({ "reason": reason }),
+                now: commit.now,
+            },
         )
         .await?;
         let action = format!("change_request_{}", status.as_str());
@@ -237,15 +243,20 @@ async fn lock_pending(
     }
 }
 
+/// The closing state written onto a pending request.
+struct Decision<'a> {
+    status: ChangeStatus,
+    by: &'a str,
+    by_key: &'a str,
+    outcome: &'a Value,
+    now: DateTime<Utc>,
+}
+
 async fn decide(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
     id: &str,
-    status: ChangeStatus,
-    by: &str,
-    by_key: &str,
-    outcome: &Value,
-    now: DateTime<Utc>,
+    decision: Decision<'_>,
 ) -> Result<ChangeRequest, ChangeStoreError> {
     sqlx::query_as::<_, Row>(&format!(
         "UPDATE change_requests SET status = $3, decided_by = $4, decided_by_key = $5, \
@@ -254,11 +265,11 @@ async fn decide(
     ))
     .bind(tenant_id)
     .bind(id)
-    .bind(status.as_str())
-    .bind(by)
-    .bind(by_key)
-    .bind(outcome)
-    .bind(now)
+    .bind(decision.status.as_str())
+    .bind(decision.by)
+    .bind(decision.by_key)
+    .bind(decision.outcome)
+    .bind(decision.now)
     .fetch_one(&mut **tx)
     .await
     .map_err(io)?

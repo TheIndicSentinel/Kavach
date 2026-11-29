@@ -222,6 +222,7 @@ fn api_config(
         migration_database_url: None,
         database_tls: tls,
         database_pool_size: pool_size,
+        credit_checkpoint: None,
         dataplane: Some(DataplaneConfig {
             agent_oidc: OidcConfig {
                 audience: kavach_devkit::AGENT_AUDIENCE.into(),
@@ -258,7 +259,6 @@ fn api_config(
             dev_clock: None,
             hsm: None,
         }),
-        credit_checkpoint: None,
     }
 }
 
