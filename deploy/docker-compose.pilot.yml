@@ -65,7 +65,9 @@ services:
     command:
       - >-
         kavach-keys public-key --dir /var/lib/kavach/checkpoint-keys --kid "$$KAVACH_CHECKPOINT_KEY_ID" >/dev/null 2>&1
-        || kavach-keys generate --dir /var/lib/kavach/checkpoint-keys --kid "$$KAVACH_CHECKPOINT_KEY_ID"
+        || { kavach-keys generate --dir /var/lib/kavach/checkpoint-keys --kid "$$KAVACH_CHECKPOINT_KEY_ID" >/dev/null
+        && echo "created checkpoint key; add this key id and public key to your verifiers' trusted keys:"
+        && kavach-keys public-key --dir /var/lib/kavach/checkpoint-keys --kid "$$KAVACH_CHECKPOINT_KEY_ID"; }
     environment:
       KAVACH_CHECKPOINT_KEY_ID: ${KAVACH_CHECKPOINT_KEY_ID:-kavach-checkpoint-1}
     volumes:

@@ -83,6 +83,12 @@ if ! "${COMPOSE[@]}" up --build --detach --wait --wait-timeout 300 kavach-api ka
   "${COMPOSE[@]}" logs --no-color kavach-api kavach-api-standby >&2 || true
   exit 1
 fi
+# First start: the key-init service announces the new key for verifiers.
+"${COMPOSE[@]}" logs --no-color checkpoint-key-init | grep -q '"public_key"' || {
+  echo 'checkpoint-key-init did not print the new public key' >&2
+  "${COMPOSE[@]}" logs --no-color checkpoint-key-init >&2 || true
+  exit 1
+}
 
 lease() {
   "${COMPOSE[@]}" exec -T postgres psql -U "${POSTGRES_USER:-kavach}" -d "${POSTGRES_DB:-kavach}" \
