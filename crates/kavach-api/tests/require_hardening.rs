@@ -323,7 +323,11 @@ fn access_control_none_is_refused_on_every_listener_that_is_not_loopback() {
     api.access_control = kavach_api::AccessControlKind::None;
     let found = loopback_violations(
         &api,
-        &[addr("10.0.0.5:8080"), addr("[::1]:50051"), addr("[::]:8091")],
+        &[
+            addr("10.0.0.5:8080"),
+            addr("[::1]:50051"),
+            addr("[::]:8091"),
+        ],
     );
     assert_eq!(
         found,

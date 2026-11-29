@@ -14,6 +14,10 @@ test-support = ["kavach-storage/test-support"]
 name = "kavach-api"
 path = "src/bin/kavach-api.rs"
 
+[[bin]]
+name = "kavach-probe"
+path = "src/bin/kavach-probe.rs"
+
 [dependencies]
 base64 = { workspace = true }
 kavach-domain = { workspace = true }

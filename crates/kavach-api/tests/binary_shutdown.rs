@@ -41,6 +41,7 @@ fn the_binary_drains_and_exits_zero_on_sigterm() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_kavach-api"))
         .args([
             "--insecure-dev",
+            "--allow-relaxed",
             "--access-control",
             "none",
             "--pack",
@@ -121,6 +122,7 @@ fn agent_only_without_agent_surfaces_refuses_to_start() {
     let output = Command::new(env!("CARGO_BIN_EXE_kavach-api"))
         .args([
             "--insecure-dev",
+            "--allow-relaxed",
             "--access-control",
             "none",
             "--agent-only",

@@ -1135,7 +1135,7 @@ export interface components {
             };
             /** @description The process runs with `--insecure-dev` (local development only). */
             insecure_dev: boolean;
-            /** @description The process was started with `--require-hardening`: it refused to start unless every guarantee was on, and `POST /v1/dev/clock` is not mounted. */
+            /** @description The process started hardened (the default; `false` only with `--allow-relaxed`): it refused to start unless every guarantee was on, and `POST /v1/dev/clock` is not mounted. */
             require_hardening: boolean;
             /** @description The process runs with `--agent-only`: this listener does not serve the credit track (evaluate, packs, models, decision events, retention, tombstones, incidents, batch jobs), and change requests of those kinds are refused. The console leaves those pages out. */
             agent_only: boolean;

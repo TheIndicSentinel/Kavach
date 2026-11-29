@@ -173,11 +173,25 @@ fn owner_only(path: &Path, contents: &str) {
         .unwrap();
 }
 
+/// OIDC names the principals (Cedar needs a principal source). Nothing is
+/// read from these settings before the hardening check.
+fn oidc() -> Vec<String> {
+    vec![
+        "--oidc-issuer".into(),
+        "https://issuer.example".into(),
+        "--oidc-audience".into(),
+        "kavach-api".into(),
+        "--oidc-jwks-file".into(),
+        "/nonexistent/jwks.json".into(),
+    ]
+}
+
 #[test]
-fn with_no_flags_the_memory_store_is_refused_and_the_fix_is_named() {
+fn with_no_relaxation_flags_the_memory_store_is_refused_and_the_fix_is_named() {
     let http = free_port();
     let mut args = pack_and_model();
     args.extend(cedar());
+    args.extend(oidc());
     args.extend(listeners("127.0.0.1", http));
     let out = refused(&args);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -191,7 +205,11 @@ fn with_no_flags_the_memory_store_is_refused_and_the_fix_is_named() {
 fn development_flags_alone_are_refused() {
     let http = free_port();
     let mut args = pack_and_model();
-    args.extend(["--insecure-dev".into(), "--access-control".into(), "none".into()]);
+    args.extend([
+        "--insecure-dev".into(),
+        "--access-control".into(),
+        "none".into(),
+    ]);
     args.extend(listeners("127.0.0.1", http));
     let out = refused(&args);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -345,7 +363,9 @@ fn the_http_and_grpc_listeners_default_to_loopback() {
     assert!(out.status.success(), "{help}");
     assert!(help.contains("127.0.0.1:8080"), "{help}");
     assert!(help.contains("127.0.0.1:50051"), "{help}");
-    assert!(!help.contains("0.0.0.0"), "{help}");
+    for default in ["[default: 0.0.0.0", "default: 0.0.0.0"] {
+        assert!(!help.contains(default), "{help}");
+    }
     assert!(help.contains("--allow-relaxed"), "{help}");
 }
 
@@ -363,4 +383,110 @@ fn self_signed(dir: &Path) -> (String, String) {
         cert_path.to_str().unwrap().into(),
         key_path.to_str().unwrap().into(),
     )
+}
+
+// The container image's liveness probe (`kavach-probe`): with hardening the
+// default, the image serves TLS, which bash's /dev/tcp cannot speak.
+
+/// A running development server on loopback (memory store, so no database), its
+/// HTTP port, and the files it uses. Stopped and cleaned up on drop.
+struct Running {
+    child: Child,
+    dir: PathBuf,
+    http: u16,
+    cert: Option<String>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn serve(tls: bool) -> Running {
+    let dir = temp_dir("probe");
+    let http = free_port();
+    let mut args = pack_and_model();
+    // Access control off: allowed on loopback, and no principal source to set up.
+    args.extend(["--allow-relaxed".into(), "--insecure-dev".into()]);
+    args.extend(["--access-control".into(), "none".into()]);
+    args.extend(listeners("127.0.0.1", http));
+    let cert = tls.then(|| {
+        let (cert, key) = self_signed(&dir);
+        args.extend(["--tls-cert".into(), cert.clone(), "--tls-key".into(), key]);
+        cert
+    });
+    let mut child = command(&args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("run kavach-api");
+    let started = Instant::now();
+    while !listening(http) {
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("kavach-api exited before listening: {status}");
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "not listening in 60 s"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Running {
+        child,
+        dir,
+        http,
+        cert,
+    }
+}
+
+fn probe(url: &str, ca: Option<&str>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kavach-probe"));
+    command
+        .env("KAVACH_PROBE_URL", url)
+        .env_remove("KAVACH_PROBE_CA")
+        .env_remove("KAVACH_TLS_CERT")
+        .stdin(Stdio::null());
+    if let Some(ca) = ca {
+        command.env("KAVACH_PROBE_CA", ca);
+    }
+    command.output().expect("run kavach-probe")
+}
+
+#[test]
+fn the_probe_passes_a_tls_listener_it_can_verify() {
+    let server = serve(true);
+    let url = format!("https://localhost:{}/health", server.http);
+    let out = probe(&url, server.cert.as_deref());
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn the_probe_fails_a_tls_listener_whose_certificate_it_cannot_verify() {
+    let server = serve(true);
+    let out = probe(&format!("https://localhost:{}/health", server.http), None);
+    assert!(!out.status.success());
+}
+
+#[test]
+fn the_probe_passes_a_plain_listener() {
+    let server = serve(false);
+    let out = probe(&format!("http://127.0.0.1:{}/health", server.http), None);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn the_probe_fails_when_nothing_listens() {
+    let out = probe(&format!("http://127.0.0.1:{}/health", free_port()), None);
+    assert!(!out.status.success());
 }

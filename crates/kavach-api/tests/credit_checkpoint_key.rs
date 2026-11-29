@@ -24,6 +24,7 @@ fn a_credit_only_start_without_a_checkpoint_key_names_the_fix_and_exits_78() {
     let out = Command::new(env!("CARGO_BIN_EXE_kavach-api"))
         .args([
             "--insecure-dev",
+            "--allow-relaxed",
             "--access-control",
             "none",
             "--evidence-store",
