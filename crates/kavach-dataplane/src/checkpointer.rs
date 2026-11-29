@@ -160,6 +160,7 @@ impl<S: CheckpointStore> Checkpointer<S> {
 
     /// Creates a checkpoint writer for a supported chain in the shared
     /// evidence checkpoint store.
+    #[allow(clippy::too_many_arguments)] // `new` plus the chain it covers
     pub fn new_for_chain(
         store: Arc<S>,
         signer: Box<dyn EvidenceSigner>,

@@ -150,3 +150,300 @@ async fn rows_and_statements_from_the_previous_version_survive_migrations_020_to
         applied.stored.revoked
     );
 }
+
+/// Migration 030 adds `idempotency_key` to `agent_decisions`, which is
+/// append-only (`kavach_append_only()`, migration 010). A database that
+/// already holds agent evidence must still upgrade, and a request recorded
+/// before the upgrade keeps its one-record-per-request key.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_evidence_recorded_before_migration_030_survives_the_upgrade() {
+    let Some(url) = isolated_database_url().await else {
+        return;
+    };
+    let raw = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .expect("connect");
+    let full = Migrator::new(Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/migrations"
+    )))
+    .await
+    .expect("migrations");
+    let old = Migrator {
+        migrations: Cow::Owned(
+            full.migrations
+                .iter()
+                .filter(|m| m.version < 30)
+                .cloned()
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    };
+    old.run(&raw).await.expect("migrate to 029");
+
+    // An agent decision as the previous version wrote it (no idempotency_key).
+    sqlx::query(
+        "INSERT INTO agent_decisions (tenant_id, partition_id, seq, record_id, prev_hash, hash, \
+            sig, key_id, payload, agent_id, request_id, binding, credential_id, returned_decision) \
+        VALUES ('compat', 0, 1, 'rec-old', 'p', 'h', 's', 'k', '{\"kind\":\"agent_decision\"}', \
+            'agent-old', 'req-old', '{}', NULL, 'BLOCK')",
+    )
+    .execute(&raw)
+    .await
+    .expect("old agent decision insert");
+
+    // Expand: the new migrations on top, through the real pool.
+    let pool = StoragePool::connect(&url, &kavach_storage::DatabaseTls::development())
+        .await
+        .expect("an upgrade over existing agent evidence must succeed");
+
+    let insert =
+        |seq: i64, record_id: &'static str, request_id: &'static str, key: &'static str| {
+            sqlx::query(
+                "INSERT INTO agent_decisions (tenant_id, partition_id, seq, record_id, prev_hash, \
+                hash, sig, key_id, payload, agent_id, request_id, idempotency_key, binding, \
+                credential_id, returned_decision) \
+            VALUES ('compat', 0, $1, $2, 'p', 'h', 's', 'k', '{\"kind\":\"agent_decision\"}', \
+                'agent-old', $3, $4, '{}', NULL, 'BLOCK')",
+            )
+            .bind(seq)
+            .bind(record_id)
+            .bind(request_id)
+            .bind(key)
+        };
+
+    // A new record with a fresh key is accepted, so the refusal below is the key's.
+    insert(2, "rec-fresh", "req-fresh", "req-fresh")
+        .execute(&pool.pool)
+        .await
+        .expect("a new agent decision with a fresh key");
+
+    // The old record keeps its one-per-request uniqueness under the new key.
+    let duplicate = insert(3, "rec-new", "req-other", "req-old")
+        .execute(&pool.pool)
+        .await
+        .expect_err("a new record must not reuse the request key of a record from before 030");
+    assert_eq!(
+        duplicate
+            .as_database_error()
+            .and_then(sqlx::error::DatabaseError::constraint),
+        Some("agent_decisions_one_per_idempotency_key"),
+        "{duplicate}"
+    );
+}
+
+/// A raw pool at the schema just before `first_new` (exclusive).
+async fn migrated_before(url: &str, first_new: i64) -> sqlx::PgPool {
+    let raw = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(url)
+        .await
+        .expect("connect");
+    let full = Migrator::new(Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/migrations"
+    )))
+    .await
+    .expect("migrations");
+    let old = Migrator {
+        migrations: Cow::Owned(
+            full.migrations
+                .iter()
+                .filter(|m| m.version < first_new)
+                .cloned()
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    };
+    old.run(&raw)
+        .await
+        .expect("migrate to the previous version");
+    raw
+}
+
+/// A v1 credit chain of `len` events for `tenant`, inserted newest first so
+/// that any numbering by insertion order, not chain order, is caught. Event
+/// `i` has hash `{tenant}-h-{i}` and links to event `i - 1`.
+async fn insert_credit_chain(raw: &sqlx::PgPool, tenant: &str, len: i64) {
+    sqlx::query(
+        "INSERT INTO decision_events (tenant_id, evidence_id, event_id, schema_version, \
+            prev_hash, hash, pack_id, pack_version, sector, model_id, model_version, \
+            model_origin, governance_mode, policy_decision, returned_decision, input_digest, \
+            latency_ms, decision_time, evaluated_at, service_identity_id, correlation_id) \
+         SELECT $1, $1 || '-ev-' || i, $1 || '-e-' || i, 'v1', \
+            CASE WHEN i = 1 THEN repeat('0', 64) ELSE $1 || '-h-' || (i - 1) END, \
+            $1 || '-h-' || i, 'pack', '1', 'credit', 'model', '1', 'internal', 'enforce', \
+            'ALLOW', 'ALLOW', 'digest', 1, now(), now(), 'svc', $1 || '-c-' || i \
+         FROM generate_series($2::BIGINT, 1, -1) AS i",
+    )
+    .bind(tenant)
+    .bind(len)
+    .execute(raw)
+    .await
+    .expect("insert a v1 credit chain");
+}
+
+async fn set_credit_head(raw: &sqlx::PgPool, tenant: &str, head_hash: &str) {
+    sqlx::query(
+        "INSERT INTO evidence_chain_meta (tenant_id, id, head_hash) VALUES ($1, 1, $2) \
+         ON CONFLICT (tenant_id, id) DO UPDATE SET head_hash = EXCLUDED.head_hash",
+    )
+    .bind(tenant)
+    .bind(head_hash)
+    .execute(raw)
+    .await
+    .expect("set the v1 chain head");
+}
+
+/// DATA-06 / ADR-005 §3: migration 046 numbers existing v1 credit events in
+/// chain order per tenant, in partition 0, and seeds one head per tenant.
+#[tokio::test(flavor = "multi_thread")]
+async fn credit_events_recorded_before_046_are_numbered_in_chain_order() {
+    let Some(url) = isolated_database_url().await else {
+        return;
+    };
+    let raw = migrated_before(&url, 46).await;
+    insert_credit_chain(&raw, "default", 3).await;
+    set_credit_head(&raw, "default", "default-h-3").await;
+    insert_credit_chain(&raw, "compat-b", 2).await;
+    set_credit_head(&raw, "compat-b", "compat-b-h-2").await;
+
+    let pool = StoragePool::connect(&url, &kavach_storage::DatabaseTls::development())
+        .await
+        .expect("an upgrade over existing credit chains must succeed");
+
+    let numbered: Vec<(String, String, i32, i64)> = sqlx::query_as(
+        "SELECT tenant_id, evidence_id, partition_id, seq FROM decision_events \
+         ORDER BY tenant_id, seq",
+    )
+    .fetch_all(&pool.pool)
+    .await
+    .unwrap();
+    let expected = [
+        ("compat-b", "compat-b-ev-1", 1),
+        ("compat-b", "compat-b-ev-2", 2),
+        ("default", "default-ev-1", 1),
+        ("default", "default-ev-2", 2),
+        ("default", "default-ev-3", 3),
+    ];
+    assert_eq!(numbered.len(), expected.len());
+    for ((tenant, evidence, partition, seq), (want_tenant, want_evidence, want_seq)) in
+        numbered.iter().zip(expected)
+    {
+        assert_eq!(
+            (tenant.as_str(), evidence.as_str()),
+            (want_tenant, want_evidence)
+        );
+        assert_eq!((*partition, *seq), (0, want_seq));
+    }
+
+    let heads: Vec<(String, i32, String, i64)> = sqlx::query_as(
+        "SELECT tenant_id, partition_id, head_hash, head_seq FROM evidence_chains \
+         ORDER BY tenant_id",
+    )
+    .fetch_all(&pool.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        heads,
+        [
+            ("compat-b".into(), 0, "compat-b-h-2".into(), 2),
+            ("default".into(), 0, "default-h-3".into(), 3),
+        ]
+    );
+}
+
+/// Migration 046 refuses, and leaves the schema at 045, when a v1 chain is
+/// forked, has an event it cannot reach, or disagrees with its head.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_046_refuses_a_broken_credit_chain() {
+    for case in ["fork", "unreachable", "head"] {
+        let Some(url) = isolated_database_url().await else {
+            return;
+        };
+        let raw = migrated_before(&url, 46).await;
+        insert_credit_chain(&raw, "default", 3).await;
+        set_credit_head(&raw, "default", "default-h-3").await;
+        if case == "head" {
+            // The recorded head is an earlier event, not the chain's tip.
+            sqlx::query("UPDATE evidence_chain_meta SET head_hash = 'default-h-2'")
+                .execute(&raw)
+                .await
+                .unwrap();
+        } else {
+            // "fork": a second event extends event 1 (copying event 2's link);
+            // "unreachable": an event whose predecessor does not exist.
+            let prev = if case == "fork" {
+                "prev_hash"
+            } else {
+                "'missing-h'"
+            };
+            sqlx::query(&format!(
+                "INSERT INTO decision_events (tenant_id, evidence_id, event_id, schema_version, \
+                    prev_hash, hash, pack_id, pack_version, sector, model_id, model_version, \
+                    model_origin, governance_mode, policy_decision, returned_decision, \
+                    input_digest, latency_ms, decision_time, evaluated_at, \
+                    service_identity_id, correlation_id) \
+                 SELECT tenant_id, 'extra-ev', 'extra-e', schema_version, {prev}, 'extra-h', \
+                    pack_id, pack_version, sector, model_id, model_version, model_origin, \
+                    governance_mode, policy_decision, returned_decision, input_digest, \
+                    latency_ms, decision_time, evaluated_at, service_identity_id, 'extra-c' \
+                 FROM decision_events WHERE evidence_id = 'default-ev-2'"
+            ))
+            .execute(&raw)
+            .await
+            .unwrap();
+        }
+
+        let refused = StoragePool::connect(&url, &kavach_storage::DatabaseTls::development())
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("{case}: migration 046 must refuse"));
+        assert!(
+            format!("{refused:?}").contains("partition migration refused"),
+            "{case}: {refused:?}"
+        );
+        let applied: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(version), 0) FROM _sqlx_migrations WHERE success",
+        )
+        .fetch_one(&raw)
+        .await
+        .unwrap();
+        assert_eq!(applied, 45, "{case}: the refused migration rolls back");
+    }
+}
+
+/// DATA-06: the 046 backfill walks each chain once. The first draft carried
+/// every visited hash in an array, so its cost grew with the square of the
+/// chain length. Local timing bound, deliberately loose.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_046_numbers_a_long_credit_chain_in_linear_time() {
+    const LEN: i64 = 20_000;
+    let Some(url) = isolated_database_url().await else {
+        return;
+    };
+    let raw = migrated_before(&url, 46).await;
+    insert_credit_chain(&raw, "default", LEN).await;
+    set_credit_head(&raw, "default", &format!("default-h-{LEN}")).await;
+
+    let started = std::time::Instant::now();
+    let pool = StoragePool::connect(&url, &kavach_storage::DatabaseTls::development())
+        .await
+        .expect("upgrade a long chain");
+    let took = started.elapsed();
+
+    let (max_seq, head_seq): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT MAX(seq) FROM decision_events), \
+                (SELECT head_seq FROM evidence_chains WHERE tenant_id = 'default')",
+    )
+    .fetch_one(&pool.pool)
+    .await
+    .unwrap();
+    assert_eq!((max_seq, head_seq), (LEN, LEN));
+    assert!(
+        took < std::time::Duration::from_secs(30),
+        "migrations 046+ took {took:?} for {LEN} events"
+    );
+}

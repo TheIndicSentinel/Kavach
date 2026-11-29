@@ -58,6 +58,12 @@ pub struct ChainVerifier {
     seen_precise: bool,
 }
 
+impl Default for ChainVerifier {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ChainVerifier {
     #[must_use]
     pub fn new() -> Self {

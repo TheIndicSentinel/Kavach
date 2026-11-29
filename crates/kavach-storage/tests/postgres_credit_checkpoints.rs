@@ -14,7 +14,7 @@ use kavach_storage::{DatabaseTls, StoragePool};
 struct TestSigner;
 
 impl EvidenceSigner for TestSigner {
-    fn key_id(&self) -> &str {
+    fn key_id(&self) -> &'static str {
         "checkpoint-test"
     }
 

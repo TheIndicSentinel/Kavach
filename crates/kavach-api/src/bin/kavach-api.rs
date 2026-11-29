@@ -190,6 +190,10 @@ struct AgentArgs {
     hsm_timeout_ms: u64,
 }
 
+/// The refusal for a Postgres credit-only start without a checkpoint key:
+/// it names every way to provide one.
+const MISSING_CREDIT_CHECKPOINT_KEY: &str = "credit checkpoints need a signing key: run the checkpoint-key-init service (pilot compose), set --checkpoint-keys-dir / KAVACH_CHECKPOINT_KEYS_DIR, or hold it in an HSM with --hsm-keys checkpoint";
+
 impl AgentArgs {
     fn credit_checkpoint_config(
         &self,
@@ -208,10 +212,13 @@ impl AgentArgs {
         }
         let keys_dir = match &self.checkpoint_keys_dir {
             Some(dir) => dir.clone(),
-            None if hsm.as_ref().is_some_and(|h| h.roles.contains(&HsmRole::Checkpoint)) => {
+            None if hsm
+                .as_ref()
+                .is_some_and(|h| h.roles.contains(&HsmRole::Checkpoint)) =>
+            {
                 PathBuf::new()
             }
-            None => return Err("Postgres credit-only deployments need --checkpoint-keys-dir (or --hsm-keys checkpoint)".into()),
+            None => return Err(MISSING_CREDIT_CHECKPOINT_KEY.into()),
         };
         Ok(Some(kavach_api::dataplane::CreditCheckpointConfig {
             keys_dir,
@@ -579,7 +586,7 @@ struct Cli {
 
     /// When set, `/v1/evaluate` requires an HMAC v2 signature
     /// (`X-Kavach-Timestamp`, `X-Kavach-Nonce`, `X-Kavach-Signature`; ADR-008).
-    #[arg(long, env = "KAVACH_HMAC_SECRET")]
+    #[arg(long, env = "KAVACH_HMAC_SECRET", hide_env_values = true)]
     hmac_secret: Option<String>,
 
     #[command(flatten)]
@@ -594,7 +601,7 @@ struct Cli {
     #[arg(long, value_enum, default_value = "memory")]
     evidence_store: EvidenceStoreArg,
 
-    #[arg(long, env = "KAVACH_DATABASE_URL")]
+    #[arg(long, env = "KAVACH_DATABASE_URL", hide_env_values = true)]
     database_url: Option<String>,
 
     /// Enable active/passive Postgres lease ownership (HA reference plan).
@@ -603,7 +610,7 @@ struct Cli {
 
     /// Owner role that runs migrations. When set, `--database-url` should be
     /// the least-privilege `kavach_runtime` role and never migrates.
-    #[arg(long, env = "KAVACH_MIGRATION_DATABASE_URL")]
+    #[arg(long, env = "KAVACH_MIGRATION_DATABASE_URL", hide_env_values = true)]
     migration_database_url: Option<String>,
 
     /// Extra CA certificates (PEM) trusted for the Postgres server's
@@ -915,138 +922,6 @@ impl Cli {
     }
 }
 
-#[cfg(test)]
-mod review_snapshot_cli_tests {
-    use super::*;
-
-    #[test]
-    fn ha_active_passive_is_an_explicit_opt_in() {
-        let cli = Cli::try_parse_from([
-            "kavach-api",
-            "--pack",
-            "pack.yaml",
-            "--model",
-            "model.yaml",
-            "--ha-active-passive",
-        ])
-        .expect("parse HA opt-in");
-        assert!(cli.ha_active_passive);
-    }
-
-    #[test]
-    fn parses_repeated_previous_snapshot_keys() {
-        let cli = Cli::try_parse_from([
-            "kavach-api",
-            "--pack",
-            "pack.yaml",
-            "--model",
-            "model.yaml",
-            "--review-snapshot-previous-key",
-            "review-old=/keys/old.key",
-            "--review-snapshot-previous-key",
-            "review-older=/keys/older.key",
-        ])
-        .expect("parse CLI");
-        assert_eq!(
-            cli.review_snapshot_previous_keys,
-            ["review-old=/keys/old.key", "review-older=/keys/older.key"]
-        );
-    }
-
-    #[test]
-    fn parses_key_id_and_path_and_rejects_malformed_values() {
-        assert_eq!(
-            parse_review_snapshot_previous_key("old=/keys/old.key").expect("key spec"),
-            ("old".into(), PathBuf::from("/keys/old.key"))
-        );
-        for value in ["", "no-separator", "=path", "id="] {
-            assert!(parse_review_snapshot_previous_key(value).is_err());
-        }
-    }
-
-    #[test]
-    fn postgres_credit_only_requires_a_checkpoint_key() {
-        let cli =
-            Cli::try_parse_from(["kavach-api", "--pack", "pack.yaml", "--model", "model.yaml"])
-                .expect("parse defaults");
-        assert!(cli.agents.credit_checkpoint_config(true).is_err());
-
-        let cli = Cli::try_parse_from([
-            "kavach-api",
-            "--pack",
-            "pack.yaml",
-            "--model",
-            "model.yaml",
-            "--checkpoint-keys-dir",
-            "/keys/checkpoint",
-        ])
-        .expect("parse checkpoint config");
-        let checkpoint = cli
-            .agents
-            .credit_checkpoint_config(true)
-            .expect("valid config")
-            .expect("credit-only writer");
-        assert_eq!(checkpoint.keys_dir, PathBuf::from("/keys/checkpoint"));
-        assert_eq!(checkpoint.key_id, "kavach-checkpoint-1");
-    }
-
-    #[test]
-    fn standalone_checkpoint_is_not_added_for_memory_or_agent_deployments() {
-        let cli = Cli::try_parse_from([
-            "kavach-api",
-            "--pack",
-            "pack.yaml",
-            "--model",
-            "model.yaml",
-            "--checkpoint-keys-dir",
-            "/keys/checkpoint",
-            "--agent-oidc-audience",
-            "agents",
-        ])
-        .expect("parse agent config");
-        assert!(cli.agents.credit_checkpoint_config(true).unwrap().is_none());
-        assert!(cli
-            .agents
-            .credit_checkpoint_config(false)
-            .unwrap()
-            .is_none());
-    }
-
-    #[test]
-    fn parses_repeated_previous_reference_vault_keys() {
-        let cli = Cli::try_parse_from([
-            "kavach-api",
-            "--pack",
-            "pack.yaml",
-            "--model",
-            "model.yaml",
-            "--reference-vault-previous-key",
-            "vault-old=/keys/vault-old.key",
-            "--reference-vault-previous-key",
-            "vault-older=/keys/vault-older.key",
-        ])
-        .expect("parse CLI");
-        assert_eq!(
-            cli.agents.reference_vault_previous_keys,
-            [
-                "vault-old=/keys/vault-old.key",
-                "vault-older=/keys/vault-older.key"
-            ]
-        );
-    }
-
-    #[test]
-    fn parses_reference_vault_key_id_and_path_and_rejects_malformed_values() {
-        assert_eq!(
-            parse_reference_vault_previous_key("old=/keys/old.key").expect("key spec"),
-            ("old".into(), PathBuf::from("/keys/old.key"))
-        );
-        for value in ["", "no-separator", "=path", "id="] {
-            assert!(parse_reference_vault_previous_key(value).is_err());
-        }
-    }
-}
-
 #[tokio::main]
 #[allow(clippy::too_many_lines)] // one startup sequence, read top to bottom
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -1061,6 +936,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let agent_only = cli.agents.agent_only;
     let invalid = |msg: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg);
     let limits = cli.listener_limits().map_err(invalid)?;
+    refuse_without_credit_checkpoint_key(&cli);
     let (config, console_login) = cli.into_config().map_err(invalid)?;
     if ha_active_passive && !matches!(&config.evidence_store, EvidenceStoreKind::Postgres { .. }) {
         return Err(invalid("--ha-active-passive requires Postgres storage".into()).into());
@@ -1098,7 +974,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             config.roles.tenant_id.clone(),
             stop_rx.clone(),
         )
-        .await?;
+        .await
+        .map_err(|_| std::io::Error::other("HA lease token could not be generated"))?;
         state = state.with_ha_fence(fence);
         Some(task)
     } else {
@@ -1152,7 +1029,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let tls_ref = config.tls.as_ref();
     // One signal stops every listener. A listener stops accepting at once
     // and lets its requests finish.
-    let _ha_lease_task = ha_lease_task;
+    // REL-04: the lease task is supervised below. It ends only on stop or
+    // after fencing; any other end (panic, abort) must not leave a process
+    // that believes it holds the lease.
+    let ha_lease_exit = async move {
+        match ha_lease_task {
+            Some(task) => task.await,
+            None => std::future::pending().await,
+        }
+    };
     let _review_snapshot_cleanup =
         kavach_api::review_snapshot_cleanup::start(review_snapshot_store, stop_rx.clone());
     let _runtime_pointer_sync =
@@ -1212,15 +1097,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         )
     };
     tokio::pin!(servers);
-    let told_to_stop = tokio::select! {
+    tokio::pin!(ha_lease_exit);
+    let lease_task_ended = tokio::select! {
         served = &mut servers => {
             served?;
-            false
+            return Ok(());
         }
-        () = shutdown::termination() => true,
+        () = shutdown::termination() => None,
+        ended = &mut ha_lease_exit => Some(ended),
     };
-    if !told_to_stop {
-        return Ok(());
+    if let Some(ended) = &lease_task_ended {
+        // Readiness and every gated route answer 503 from here on.
+        stopping.ha_fence().fence();
+        stopping.metrics().observe_background_task_exit("ha_lease");
+        match ended {
+            Ok(()) => tracing::error!(
+                "HA lease task ended (lease lost or fenced); process is fenced and shutting down for a restart"
+            ),
+            Err(error) => tracing::error!(
+                %error,
+                "HA lease task died; process is fenced and shutting down for a restart"
+            ),
+        }
     }
 
     shutdown::stop_and_checkpoint_with_credit(
@@ -1232,8 +1130,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             .credit_checkpointer()
             .filter(|_| stopping.dataplane().is_none()),
     )
-    .await
-    .map_err(Into::into)
+    .await?;
+    if lease_task_ended.is_some() {
+        return Err(std::io::Error::other(
+            "HA lease task ended before shutdown; restart as standby",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// A Postgres credit-only start without a checkpoint key is a configuration
+/// refusal (`EX_CONFIG`) that names the fix; other configuration errors are
+/// reported by `into_config` as before.
+fn refuse_without_credit_checkpoint_key(cli: &Cli) {
+    let postgres = matches!(cli.evidence_store, EvidenceStoreArg::Postgres);
+    if cli
+        .agents
+        .credit_checkpoint_config(postgres)
+        .err()
+        .as_deref()
+        == Some(MISSING_CREDIT_CHECKPOINT_KEY)
+    {
+        eprintln!("kavach-api: {MISSING_CREDIT_CHECKPOINT_KEY}");
+        std::process::exit(kavach_api::hardening::EXIT_REFUSED);
+    }
 }
 
 /// Prints every violation and exits with `EX_CONFIG`; returns when there is
@@ -1339,4 +1260,139 @@ fn print_banner(
         insecure,
         pack_sha256
     );
+}
+
+#[cfg(test)]
+mod review_snapshot_cli_tests {
+    use super::*;
+
+    #[test]
+    fn ha_active_passive_is_an_explicit_opt_in() {
+        let cli = Cli::try_parse_from([
+            "kavach-api",
+            "--pack",
+            "pack.yaml",
+            "--model",
+            "model.yaml",
+            "--ha-active-passive",
+        ])
+        .expect("parse HA opt-in");
+        assert!(cli.ha_active_passive);
+    }
+
+    #[test]
+    fn parses_repeated_previous_snapshot_keys() {
+        let cli = Cli::try_parse_from([
+            "kavach-api",
+            "--pack",
+            "pack.yaml",
+            "--model",
+            "model.yaml",
+            "--review-snapshot-previous-key",
+            "review-old=/keys/old.key",
+            "--review-snapshot-previous-key",
+            "review-older=/keys/older.key",
+        ])
+        .expect("parse CLI");
+        assert_eq!(
+            cli.review_snapshot_previous_keys,
+            ["review-old=/keys/old.key", "review-older=/keys/older.key"]
+        );
+    }
+
+    #[test]
+    fn parses_key_id_and_path_and_rejects_malformed_values() {
+        assert_eq!(
+            parse_review_snapshot_previous_key("old=/keys/old.key").expect("key spec"),
+            ("old".into(), PathBuf::from("/keys/old.key"))
+        );
+        for value in ["", "no-separator", "=path", "id="] {
+            assert!(parse_review_snapshot_previous_key(value).is_err());
+        }
+    }
+
+    #[test]
+    fn postgres_credit_only_requires_a_checkpoint_key() {
+        let cli =
+            Cli::try_parse_from(["kavach-api", "--pack", "pack.yaml", "--model", "model.yaml"])
+                .expect("parse defaults");
+        assert_eq!(
+            cli.agents.credit_checkpoint_config(true).unwrap_err(),
+            MISSING_CREDIT_CHECKPOINT_KEY
+        );
+
+        let cli = Cli::try_parse_from([
+            "kavach-api",
+            "--pack",
+            "pack.yaml",
+            "--model",
+            "model.yaml",
+            "--checkpoint-keys-dir",
+            "/keys/checkpoint",
+        ])
+        .expect("parse checkpoint config");
+        let checkpoint = cli
+            .agents
+            .credit_checkpoint_config(true)
+            .expect("valid config")
+            .expect("credit-only writer");
+        assert_eq!(checkpoint.keys_dir, PathBuf::from("/keys/checkpoint"));
+        assert_eq!(checkpoint.key_id, "kavach-checkpoint-1");
+    }
+
+    #[test]
+    fn standalone_checkpoint_is_not_added_for_memory_or_agent_deployments() {
+        let cli = Cli::try_parse_from([
+            "kavach-api",
+            "--pack",
+            "pack.yaml",
+            "--model",
+            "model.yaml",
+            "--checkpoint-keys-dir",
+            "/keys/checkpoint",
+            "--agent-oidc-audience",
+            "agents",
+        ])
+        .expect("parse agent config");
+        assert!(cli.agents.credit_checkpoint_config(true).unwrap().is_none());
+        assert!(cli
+            .agents
+            .credit_checkpoint_config(false)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn parses_repeated_previous_reference_vault_keys() {
+        let cli = Cli::try_parse_from([
+            "kavach-api",
+            "--pack",
+            "pack.yaml",
+            "--model",
+            "model.yaml",
+            "--reference-vault-previous-key",
+            "vault-old=/keys/vault-old.key",
+            "--reference-vault-previous-key",
+            "vault-older=/keys/vault-older.key",
+        ])
+        .expect("parse CLI");
+        assert_eq!(
+            cli.agents.reference_vault_previous_keys,
+            [
+                "vault-old=/keys/vault-old.key",
+                "vault-older=/keys/vault-older.key"
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_reference_vault_key_id_and_path_and_rejects_malformed_values() {
+        assert_eq!(
+            parse_reference_vault_previous_key("old=/keys/old.key").expect("key spec"),
+            ("old".into(), PathBuf::from("/keys/old.key"))
+        );
+        for value in ["", "no-separator", "=path", "id="] {
+            assert!(parse_reference_vault_previous_key(value).is_err());
+        }
+    }
 }
