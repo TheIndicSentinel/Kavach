@@ -59,6 +59,24 @@ pub enum Trust {
     ExternalEffect,
 }
 
+/// Fixed model role bound to a registered model-invocation action. Model IDs
+/// remain server configuration; agents can select only this role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelRole {
+    Collections,
+    Translation,
+}
+
+impl ModelRole {
+    pub const fn action(self) -> &'static str {
+        match self {
+            Self::Collections => "invoke_collections_model",
+            Self::Translation => "invoke_translation_model",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParamKind {
@@ -70,6 +88,8 @@ pub enum ParamKind {
     FieldSet,
     /// An integer within `[min, max]`.
     Integer,
+    /// A lowercase SHA-256 hex digest, computed by Kavach for transient input.
+    Sha256Digest,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -106,6 +126,9 @@ pub struct ToolSpec {
     /// The Cedar agent action this tool performs.
     pub action: String,
     pub trust: Trust,
+    /// Present only for fixed-role model invocation tools.
+    #[serde(default)]
+    pub model_role: Option<ModelRole>,
     /// The resource provider an `external_effect` tool is forwarded to
     /// (the credential audience); required for those, refused otherwise.
     pub provider: Option<String>,
@@ -506,6 +529,20 @@ fn bind(call: &mut ToolCall, name: &str, param: &ParamSpec, value: &Value) -> Re
                 call.extra.insert(name.to_string(), number.to_string());
             }
         }
+        ParamKind::Sha256Digest => {
+            let text = string_param(name, value)?;
+            if name != "prompt_digest"
+                || text.len() != 64
+                || !text
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            {
+                return Err(invalid_parameter(format!(
+                    "parameter {name:?} must be a lowercase SHA-256 digest"
+                )));
+            }
+            call.extra.insert(name.to_string(), text.to_string());
+        }
     }
     Ok(())
 }
@@ -527,6 +564,9 @@ fn required_for(action: AgentAction) -> &'static [&'static str] {
         AgentAction::SendReminder | AgentAction::PlaceCall => &["channel"],
         AgentAction::ProposePlan => &["waiver_bps"],
         AgentAction::UpdateStatus => &[],
+        AgentAction::InvokeCollectionsModel | AgentAction::InvokeTranslationModel => {
+            &["prompt_digest"]
+        }
     }
 }
 
@@ -538,6 +578,29 @@ fn validate_tool(tool: &ToolSpec) -> Result<(), PortError> {
     let Some(action) = AgentAction::from_name(&tool.action) else {
         return fail(format!("unknown action {:?}", tool.action));
     };
+    let model_action = matches!(
+        action,
+        AgentAction::InvokeCollectionsModel | AgentAction::InvokeTranslationModel
+    );
+    if model_action != tool.model_role.is_some()
+        || tool
+            .model_role
+            .is_some_and(|role| role.action() != tool.action)
+        || (tool.model_role.is_some() && tool.trust != Trust::ReadOnly)
+    {
+        return fail("model_role must match a read_only model invocation action".into());
+    }
+    let has_prompt_digest = tool
+        .params
+        .get("prompt_digest")
+        .is_some_and(|param| param.kind == ParamKind::Sha256Digest && !param.optional);
+    if model_action != has_prompt_digest
+        || tool.params.iter().any(|(name, param)| {
+            param.kind == ParamKind::Sha256Digest && (name != "prompt_digest" || !model_action)
+        })
+    {
+        return fail("model tools require only the prompt_digest sha256_digest parameter".into());
+    }
     match (&tool.provider, tool.trust) {
         (Some(provider), Trust::ExternalEffect) if is_allowlist_value(provider) => {}
         (None, Trust::ExternalEffect) => {
@@ -606,6 +669,9 @@ fn validate_param(name: &str, param: &ParamSpec) -> Result<(), String> {
             (Some(min), Some(max)) if min <= max && !has_values => {}
             _ => return Err(format!("{name}: an integer needs min <= max and no values")),
         },
+        ParamKind::Sha256Digest if has_values || has_range => {
+            return Err(format!("{name}: a sha256_digest takes no values or range"))
+        }
         _ => {}
     }
     let mut seen = BTreeSet::new();
@@ -795,6 +861,49 @@ mod tests {
             r.providers().into_iter().collect::<Vec<_>>(),
             vec!["mock-messaging", "mock-voice"]
         );
+    }
+
+    #[test]
+    fn model_tools_are_fixed_to_their_matching_action_and_remain_non_forwardable() {
+        let registry = registry();
+        let collections = registry.tool("invoke_collections_model").unwrap();
+        assert_eq!(collections.model_role, Some(ModelRole::Collections));
+        assert_eq!(collections.action, "invoke_collections_model");
+        assert_eq!(collections.trust, Trust::ReadOnly);
+
+        let translation = registry.tool("invoke_translation_model").unwrap();
+        assert_eq!(translation.model_role, Some(ModelRole::Translation));
+        assert_eq!(translation.action, "invoke_translation_model");
+        assert_eq!(translation.trust, Trust::ReadOnly);
+
+        let call = registry
+            .extract(
+                "invoke_collections_model",
+                request(json!({
+                    "subject_ref": "ref:borrower:B-9382",
+                    "prompt_digest": "a".repeat(64)
+                })),
+            )
+            .unwrap();
+        assert_eq!(call.extra["prompt_digest"], "a".repeat(64));
+    }
+
+    #[test]
+    fn model_role_cannot_be_rebound_to_another_action() {
+        let yaml = b"version: 1\ntools:\n- name: invoke_collections_model\n  action: invoke_translation_model\n  trust: read_only\n  model_role: collections\n  params:\n    subject_ref: { kind: capability_ref }\n";
+        assert!(ToolRegistry::from_bytes(yaml).is_err());
+    }
+
+    #[test]
+    fn model_prompt_digest_rejects_non_digest_values() {
+        let invalid = registry().extract(
+            "invoke_translation_model",
+            request(json!({
+                "subject_ref": "ref:borrower:B-9382",
+                "prompt_digest": "raw prompt text"
+            })),
+        );
+        assert!(invalid.is_err());
     }
 
     #[test]

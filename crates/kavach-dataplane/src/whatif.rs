@@ -10,10 +10,11 @@ use std::future::{ready, Future};
 use chrono::NaiveDate;
 use kavach_ports::agent_evidence::{
     AgentDecisionRecord, AgentEvidenceStore, CommitRequest, CommitResult, EvidenceSigner,
-    OutcomeRecord, UnknownOutcomeReview,
+    ModelInvocationAppend, OutcomeRecord, UnknownOutcomeReview,
 };
 use kavach_ports::chain_record::{
-    AgentStateDraft, AgentStateRecord, ChainRecord, RevocationDraft, RevocationRecord,
+    AgentStateDraft, AgentStateRecord, ChainRecord, ModelInvocationDraft, ModelOutcomeDraft,
+    ModelOutcomeRecord, RevocationDraft, RevocationRecord,
 };
 use kavach_ports::{PortError, TimeSource};
 
@@ -123,6 +124,24 @@ impl AgentEvidenceStore for WhatIfStore {
         _partition_id: i32,
     ) -> impl Future<Output = Result<Vec<ChainRecord>, PortError>> + Send {
         ready(Ok(Vec::new()))
+    }
+
+    fn append_model_invocation(
+        &self,
+        _draft: ModelInvocationDraft,
+        _clock: &dyn TimeSource,
+        _signer: &dyn EvidenceSigner,
+    ) -> impl Future<Output = Result<ModelInvocationAppend, PortError>> + Send {
+        ready(Err(PortError::invalid(NOTHING_RECORDED)))
+    }
+
+    fn append_model_outcome(
+        &self,
+        _draft: ModelOutcomeDraft,
+        _clock: &dyn TimeSource,
+        _signer: &dyn EvidenceSigner,
+    ) -> impl Future<Output = Result<ModelOutcomeRecord, PortError>> + Send {
+        ready(Err(PortError::invalid(NOTHING_RECORDED)))
     }
 
     fn append_agent_state(

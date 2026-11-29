@@ -12,14 +12,15 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use chrono::NaiveDate;
 use kavach_ports::agent_evidence::{
     AgentDecisionRecord, AgentEvidenceStore, CommitRequest, CommitResult, EvidenceSigner,
-    OutcomeRecord, UnknownOutcomeReview, UnresolvedOutcome,
+    ModelInvocationAppend, OutcomeRecord, UnknownOutcomeReview, UnresolvedOutcome,
 };
 use kavach_ports::agent_state::{
     AgentChangeCursor, AgentState, AgentStateChange, AgentStateStore, Recording, StoredAgentChange,
     StoredAgentState,
 };
 use kavach_ports::chain_record::{
-    AgentStateDraft, AgentStateRecord, ChainRecord, RevocationDraft, RevocationRecord,
+    AgentStateDraft, AgentStateRecord, ChainRecord, ModelInvocationDraft, ModelOutcomeDraft,
+    ModelOutcomeRecord, RevocationDraft, RevocationRecord,
 };
 use kavach_ports::outcome_resolution::{ResolutionRecord, ResolutionSummary};
 use kavach_ports::{PortError, TimeSource};
@@ -188,6 +189,26 @@ impl<S: AgentEvidenceStore> AgentEvidenceStore for FaultyStore<S> {
         partition_id: i32,
     ) -> Result<Vec<ChainRecord>, PortError> {
         self.inner.records(tenant_id, partition_id).await
+    }
+
+    async fn append_model_invocation(
+        &self,
+        draft: ModelInvocationDraft,
+        clock: &dyn TimeSource,
+        signer: &dyn EvidenceSigner,
+    ) -> Result<ModelInvocationAppend, PortError> {
+        self.inner
+            .append_model_invocation(draft, clock, signer)
+            .await
+    }
+
+    async fn append_model_outcome(
+        &self,
+        draft: ModelOutcomeDraft,
+        clock: &dyn TimeSource,
+        signer: &dyn EvidenceSigner,
+    ) -> Result<ModelOutcomeRecord, PortError> {
+        self.inner.append_model_outcome(draft, clock, signer).await
     }
 
     async fn append_revocation(

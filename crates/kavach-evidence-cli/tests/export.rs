@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 use kavach_evidence_cli::export::{export, ExportError, ExportRequest, ExportSource};
 use kavach_evidence_cli::writer::BundleError;
 use kavach_ports::agent_evidence::ChainEntry as _;
+use kavach_ports::agent_evidence::DevKeys;
 use kavach_ports::agent_evidence::{AgentDecisionRecord, OutcomeRecord};
 use kavach_ports::bundle::{
-    CHECKPOINTS_FILE, MANIFEST_FILE, OUTCOMES_FILE, RECORDS_FILE, RESOLUTIONS_FILE,
+    verify_manifest, Manifest, ManifestSignature, BUNDLE_VERSION, CHECKPOINTS_FILE, MANIFEST_FILE,
+    OUTCOMES_FILE, RECORDS_FILE, RESOLUTIONS_FILE,
 };
 use kavach_ports::chain_record::ChainRecord;
 use kavach_ports::checkpoint::Checkpoint;
@@ -206,7 +208,6 @@ async fn a_paged_export_is_the_checked_in_bundle_byte_for_byte() {
         .await
         .unwrap();
         for name in [
-            MANIFEST_FILE,
             RECORDS_FILE,
             OUTCOMES_FILE,
             CHECKPOINTS_FILE,
@@ -218,6 +219,33 @@ async fn a_paged_export_is_the_checked_in_bundle_byte_for_byte() {
                 "{name} with pages of {page}"
             );
         }
+        // An export writes the newest format; the format 4 vector is never
+        // rewritten. The manifest states the same files, segment, time and
+        // exporter as the vector's, at the current version, and its hash and
+        // signature over that are the export key's.
+        let written: serde_json::Value =
+            serde_json::from_slice(&fs::read(out.join(MANIFEST_FILE)).unwrap()).unwrap();
+        let mut expected: serde_json::Value =
+            serde_json::from_slice(&fs::read(vector(MANIFEST_FILE)).unwrap()).unwrap();
+        expected["version"] = BUNDLE_VERSION.into();
+        let unsigned = |mut v: serde_json::Value| {
+            let o = v.as_object_mut().unwrap();
+            assert!(o.remove("hash").is_some() && o.remove("sig").is_some());
+            v
+        };
+        assert_eq!(
+            unsigned(written),
+            unsigned(expected),
+            "{MANIFEST_FILE} with pages of {page}"
+        );
+        let manifest: Manifest =
+            serde_json::from_slice(&fs::read(out.join(MANIFEST_FILE)).unwrap()).unwrap();
+        assert_eq!(
+            verify_manifest(&manifest, &public_keys(), DevKeys::Refuse),
+            Ok(ManifestSignature::Signed {
+                key_id: "export-kat-1".into()
+            })
+        );
         // The third checkpoint covers the newest record, an agent-state one.
         assert_eq!(summary.last_checkpoint, Some(7));
         assert_eq!(summary.uncovered_records, 0);

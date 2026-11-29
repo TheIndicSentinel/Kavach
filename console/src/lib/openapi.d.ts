@@ -685,6 +685,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/models/{role}/invoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Invoke the fixed model role under an active mandate.
+         * @description Requires agent authentication, a valid mandate, an exact passport
+         *     action grant, Cedar approval, and a newly committed invocation record.
+         *     Only then does Kavach call the role's fixed Ollama model. Prompt and
+         *     completion text are transient; evidence stores their digests only.
+         *     A replay is never forwarded again. Ambiguous provider outcomes are
+         *     recorded as unknown and are not retried.
+         */
+        post: operations["invokeGovernedModel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/sor/events": {
         parameters: {
             query?: never;
@@ -1734,6 +1759,15 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
+        /** @description The configured model provider did not return a valid response. */
+        BadGateway: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
         /** @description An internal error; `detail` is generic, quote the `request_id`. */
         Internal: {
             headers: {
@@ -1873,6 +1907,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
+            422: components["responses"]["Unprocessable"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
         };
@@ -2908,6 +2943,48 @@ export interface operations {
             415: components["responses"]["UnsupportedMediaType"];
             500: components["responses"]["Internal"];
             501: components["responses"]["NotForwardable"];
+        };
+    };
+    invokeGovernedModel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role: "collections" | "translation";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    mandate_id: string;
+                    request_id: components["schemas"]["RequestId"];
+                    subject_ref: string;
+                    prompt: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Model response with its signed invocation record identifier. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        invocation_id: string;
+                        response: Record<string, never>;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            502: components["responses"]["BadGateway"];
             503: components["responses"]["Unavailable"];
         };
     };
