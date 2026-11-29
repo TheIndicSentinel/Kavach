@@ -26,11 +26,17 @@ impl PostgresTaskTaintStore {
         .map_err(|error| PortError::unavailable(format!("task taint read failed: {error}")))?;
 
         row.map(|row| {
-            let source: String = row.try_get("source").map_err(row_error)?;
+            let source: String = row.try_get("source").map_err(|error| row_error(&error))?;
             Ok(TaskTaint {
-                tenant_id: row.try_get("tenant_id").map_err(row_error)?,
-                mandate_id: row.try_get("mandate_id").map_err(row_error)?,
-                first_tainted_at: row.try_get("first_tainted_at").map_err(row_error)?,
+                tenant_id: row
+                    .try_get("tenant_id")
+                    .map_err(|error| row_error(&error))?,
+                mandate_id: row
+                    .try_get("mandate_id")
+                    .map_err(|error| row_error(&error))?,
+                first_tainted_at: row
+                    .try_get("first_tainted_at")
+                    .map_err(|error| row_error(&error))?,
                 source: parse_source(&source)?,
             })
         })
@@ -39,30 +45,28 @@ impl PostgresTaskTaintStore {
 }
 
 impl TaskTaintStore for PostgresTaskTaintStore {
-    fn mark_tainted(
+    async fn mark_tainted(
         &self,
         tenant_id: &str,
         mandate_id: &str,
         source: TaskTaintSource,
         at: DateTime<Utc>,
-    ) -> impl Future<Output = Result<TaskTaint, PortError>> + Send {
-        async move {
-            sqlx::query(
-                "INSERT INTO agent_task_taint (tenant_id, mandate_id, first_tainted_at, source) \
-                 VALUES ($1, $2, $3, $4) ON CONFLICT (tenant_id, mandate_id) DO NOTHING",
-            )
-            .bind(tenant_id)
-            .bind(mandate_id)
-            .bind(at)
-            .bind(source.as_str())
-            .execute(&self.pool)
-            .await
-            .map_err(|error| PortError::unavailable(format!("task taint write failed: {error}")))?;
+    ) -> Result<TaskTaint, PortError> {
+        sqlx::query(
+            "INSERT INTO agent_task_taint (tenant_id, mandate_id, first_tainted_at, source) \
+             VALUES ($1, $2, $3, $4) ON CONFLICT (tenant_id, mandate_id) DO NOTHING",
+        )
+        .bind(tenant_id)
+        .bind(mandate_id)
+        .bind(at)
+        .bind(source.as_str())
+        .execute(&self.pool)
+        .await
+        .map_err(|error| PortError::unavailable(format!("task taint write failed: {error}")))?;
 
-            self.get(tenant_id, mandate_id)
-                .await?
-                .ok_or_else(|| PortError::unavailable("task taint write was not visible"))
-        }
+        self.get(tenant_id, mandate_id)
+            .await?
+            .ok_or_else(|| PortError::unavailable("task taint write was not visible"))
     }
 
     fn get_taint(
@@ -83,6 +87,6 @@ fn parse_source(value: &str) -> Result<TaskTaintSource, PortError> {
     }
 }
 
-fn row_error(error: sqlx::Error) -> PortError {
+fn row_error(error: &sqlx::Error) -> PortError {
     PortError::unavailable(format!("task taint row is invalid: {error}"))
 }

@@ -516,19 +516,25 @@ async fn governed_model_route_records_authorization_before_fixed_role_inference(
         .await
         .unwrap());
 
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(
-        seen[0]["model"],
-        format!(
-            "sha256:{}",
-            kavach_api::model_proxy::ModelRole::Collections.manifest_digest()
-        )
-    );
-    assert_eq!(seen[0]["messages"][0]["content"], "synthetic prompt");
-    assert_eq!(seen[0]["stream"], false);
-    drop(seen);
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0]["model"],
+            format!(
+                "sha256:{}",
+                kavach_api::model_proxy::ModelRole::Collections.manifest_digest()
+            )
+        );
+        assert_eq!(seen[0]["messages"][0]["content"], "synthetic prompt");
+        assert_eq!(seen[0]["stream"], false);
+    }
+    assert_tainted_critical_action_needs_review(&state, &mandate).await;
+}
 
+/// On a tainted task a critical action escalates to review at precheck and
+/// at commit, and the commit's signed record carries the `task_tainted` signal.
+async fn assert_tainted_critical_action_needs_review(state: &Arc<AppState>, mandate: &str) {
     let (status, precheck) = send(
         agent_router(state.clone()),
         "/v1/authorize",
@@ -538,7 +544,7 @@ async fn governed_model_route_records_authorization_before_fixed_role_inference(
         )],
         json!({
             "tool": "propose_plan",
-            "mandate_id": mandate.clone(),
+            "mandate_id": mandate,
             "request_id": "tainted-critical-precheck",
             "params": {"subject_ref": SUBJECT, "waiver_bps": 500}
         }),

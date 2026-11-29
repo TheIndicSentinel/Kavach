@@ -800,7 +800,6 @@ impl<V: MandateVerifier, S: AgentEvidenceStore + AgentStateStore> AuthorizeCore<
     /// tenant-scoped passport grant, Cedar and current agent state, then
     /// appends the signed invocation record. The caller may forward only
     /// when the returned decision is PASS and `created` is true.
-    #[allow(clippy::too_many_lines)] // one model call, mandate to signed record, read top to bottom
     pub async fn authorize_model_invocation(
         &self,
         agent: &AgentIdentity,
@@ -814,6 +813,7 @@ impl<V: MandateVerifier, S: AgentEvidenceStore + AgentStateStore> AuthorizeCore<
 
     /// Model invocation variant carrying the server-derived taint state into
     /// the signed invocation signal set. Model output does not gain authority.
+    #[allow(clippy::too_many_lines)] // one model call, mandate to signed record, read top to bottom
     pub async fn authorize_model_invocation_with_task_taint(
         &self,
         agent: &AgentIdentity,
