@@ -99,6 +99,7 @@ function api(instance: Instance, extra: string[] = []): string {
     `--cedar-policy ${repo("crates/kavach-auth/policies/kavach.cedar")}`,
     `--cedar-entities ${repo("crates/kavach-auth/policies/entities.example.json")}`,
     "--insecure-dev",
+    "--allow-relaxed",
     `--oidc-jwks-file ${STACK}/jwks.json`,
     "--console-client-id kavach-console",
     `--console-client-secret-file ${STACK}/console.secret`,

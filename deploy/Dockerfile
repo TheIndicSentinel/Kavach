@@ -1,4 +1,5 @@
 # Kavach pilot image — kavach-api (console embedded) + kavach-batch + kavach-evidence
+# + kavach-probe (the healthcheck)
 # + kavach-keys (creates the pilot's checkpoint key on first start)
 # Build: docker build -f deploy/Dockerfile -t kavach:pilot .
 #
@@ -27,6 +28,7 @@ RUN apt-get update \
     && install -d -o kavach -g kavach -m 0700 /var/lib/kavach/checkpoint-keys
 WORKDIR /app
 COPY --from=builder /build/target/release/kavach-api /usr/local/bin/
+COPY --from=builder /build/target/release/kavach-probe /usr/local/bin/
 COPY --from=builder /build/target/release/kavach-batch /usr/local/bin/
 COPY --from=builder /build/target/release/kavach-evidence /usr/local/bin/
 COPY --from=builder /build/target/release/kavach-keys /usr/local/bin/
@@ -38,15 +40,20 @@ COPY schemas/ schemas/
 COPY crates/kavach-auth/policies/ crates/kavach-auth/policies/
 USER kavach
 EXPOSE 8080 50051
-# Liveness over plain HTTP on the operator listener, with bash's /dev/tcp (no
-# curl in the image). `/health` requires an authorised principal, so this
-# unauthenticated probe expects 401; 200 is accepted too. Any other status,
-# 5xx included, marks the container unhealthy. With --tls, probe from the
-# orchestrator.
+# Liveness with kavach-probe (no curl in the image): one unauthenticated GET
+# /health on the operator listener, over TLS when KAVACH_TLS_CERT is set
+# (verifying the certificate against KAVACH_PROBE_CA, or the system roots),
+# plain HTTP otherwise. `/health` requires an authorised principal, so the
+# probe expects 401; 200 is accepted too. Any other status, 5xx included, or
+# a certificate it cannot verify, marks the container unhealthy. With
+# --tls-client-ca, probe from the orchestrator.
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 \
-  CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -qE '^HTTP/1\\.[01] (200|401) '"]
+  CMD ["kavach-probe"]
 ENTRYPOINT ["kavach-api"]
 # Access control is Cedar by default; policy, entities and OIDC settings come
 # from the environment (KAVACH_CEDAR_POLICY, KAVACH_CEDAR_ENTITIES,
 # KAVACH_OIDC_*). No example principals are baked into the default command.
+# kavach-api starts hardened: it also needs TLS (KAVACH_TLS_CERT,
+# KAVACH_TLS_KEY), the database and the checkpoint key from the environment,
+# and refuses to start (exit 78) until they are set.
 CMD ["--listen", "0.0.0.0:8080", "--grpc-listen", "0.0.0.0:50051", "--pack", "packs/finance/v0.yaml", "--model", "models/finance/credit-underwriting-v1.yaml", "--evidence-store", "postgres"]

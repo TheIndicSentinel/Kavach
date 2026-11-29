@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Partner pilot Phase 3 — sync enforce evaluate and decision parity check.
+# Against the pilot compose stack (TLS): PILOT_API_URL=https://localhost:8080
+# and CURL_CA_BUNDLE=deploy/pilot-api-tls/ca.pem (curl reads it).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

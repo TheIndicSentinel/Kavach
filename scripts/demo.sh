@@ -315,7 +315,7 @@ cmd_start() {
       --access-control cedar \
       --cedar-policy crates/kavach-auth/policies/kavach.cedar \
       --cedar-entities crates/kavach-auth/policies/entities.example.json \
-      --insecure-dev --oidc-jwks-file "$STATE/jwks.json" \
+      --insecure-dev --allow-relaxed --oidc-jwks-file "$STATE/jwks.json" \
       --console-client-id kavach-console --console-client-secret-file "$STATE/console.secret" \
       --console-redirect-uri "$ORIGIN/auth/callback"
   )

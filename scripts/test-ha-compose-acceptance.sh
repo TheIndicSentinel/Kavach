@@ -23,6 +23,7 @@ done
 
 test_config="$STATE/config"
 test_tls="$STATE/db-tls"
+test_api_tls="$STATE/api-tls"
 # The image runs as a non-root user (uid 10001), which must read this bind
 # mount. It holds only the public JWKS and example entities; the OIDC client
 # secret stays in the private $STATE directory.
@@ -50,8 +51,11 @@ wait "$OIDC_PID" 2>/dev/null || true
 OIDC_PID=
 
 "$ROOT/scripts/pilot-db-tls.sh" "$test_tls"
+# The APIs start hardened, so they serve TLS; clients verify with its CA.
+"$ROOT/scripts/pilot-api-tls.sh" "$test_api_tls"
 export KAVACH_PILOT_CONFIG_DIR="$test_config"
 export KAVACH_PILOT_DB_TLS_DIR="$test_tls"
+export KAVACH_PILOT_API_TLS_DIR="$test_api_tls"
 export POSTGRES_PASSWORD="acceptance-owner-${RANDOM}-${$}"
 export KAVACH_RUNTIME_DB_PASSWORD="acceptance-runtime-${RANDOM}-${$}"
 export KAVACH_OIDC_ISSUER="https://issuer.example.test"
@@ -134,10 +138,19 @@ done
 }
 
 # The stopped active may refuse connection, while the promoted API must be
-# live.
+# live, over TLS that verifies against the pilot CA (no --insecure).
+health() {
+  curl --silent --output /dev/null --max-time 2 --cacert "$test_api_tls/ca.pem" \
+    "https://localhost:${survivor_port}/health"
+}
 for _ in $(seq 1 20); do
-  if curl --silent --output /dev/null --max-time 2 "http://127.0.0.1:${survivor_port}/health"; then break; fi
+  if health; then break; fi
   sleep 1
 done
-curl --silent --output /dev/null --max-time 2 "http://127.0.0.1:${survivor_port}/health"
+health
+# Plain HTTP is not served.
+if curl --silent --output /dev/null --max-time 2 "http://127.0.0.1:${survivor_port}/health"; then
+  echo 'the promoted API answered plain HTTP; it must serve TLS only' >&2
+  exit 1
+fi
 printf 'HA Compose acceptance passed: %s stopped, lease moved from %s to %s\n' "$active" "$initial" "$promoted"
