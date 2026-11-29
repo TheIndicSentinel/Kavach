@@ -11,10 +11,14 @@
 # (rust_crypto) for ES256/ES384 verification on public inputs only.
 # Reasoning and review trigger in deny.toml.
 #
+# RUSTSEC-2026-0620 (curve25519-dalek 4.1.3): the affected AVX-512 backend is
+# compiled only on nightly; every shipped build uses the pinned stable
+# toolchain. Reasoning and review trigger in deny.toml.
+#
 # RUSTSEC-2026-0459 (libsqlite3-sys): not compiled: lockfile only, via
 # sqlx-sqlite (optional dependency of sqlx 0.8.6, no feature enables it;
 # check: cargo tree -e features -i sqlx-sqlite prints nothing). Cannot be
 # updated: sqlx-sqlite 0.8.6 requires libsqlite3-sys 0.30. Review by
 # 2027-02-14, or when sqlx is upgraded.
-ignore = ["RUSTSEC-2023-0071", "RUSTSEC-2026-0387", "RUSTSEC-2026-0459"]
+ignore = ["RUSTSEC-2023-0071", "RUSTSEC-2026-0387", "RUSTSEC-2026-0459", "RUSTSEC-2026-0620"]
 informational_warnings = ["unmaintained"]
