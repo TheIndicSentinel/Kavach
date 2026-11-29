@@ -280,3 +280,75 @@ async fn governed_model_route_records_authorization_before_fixed_role_inference(
     assert_eq!(seen[0]["messages"][0]["content"], "synthetic prompt");
     assert_eq!(seen[0]["stream"], false);
 }
+
+/// D4 (P0.3): the ungoverned `/proxy/{role}/api/chat` route is gone, and no
+/// agent-listener path forwards to Ollama except the governed invoke route
+/// with a valid mandate.
+#[tokio::test]
+async fn the_ungoverned_chat_route_is_gone_and_nothing_else_reaches_the_model() {
+    let (state, _, seen) = fixture(Router::new()).await;
+    let chat = json!({"messages": [{"role":"user", "content":"synthetic prompt"}]});
+    for (agent, path) in [
+        ("collections-agent", "/proxy/collections/api/chat"),
+        ("translation-agent", "/proxy/translation/api/chat"),
+    ] {
+        let (status, body) = send(
+            agent_router(state.clone()),
+            path,
+            &[("authorization", format!("Bearer {}", agent_token(agent)))],
+            chat.clone(),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::NOT_FOUND, "{path}: {body}");
+    }
+
+    // Every other way in, with a valid agent token and a chat-shaped body.
+    for path in [
+        "/proxy/collections/api/generate",
+        "/proxy/collections",
+        "/api/chat",
+        "/api/generate",
+        "/v1/models/collections",
+        "/v1/models/collections/chat",
+        "/v1/authorize",
+        "/v1/tools/invoke_collections_model",
+        "/v1/tools/invoke_translation_model",
+    ] {
+        let _ = send(
+            agent_router(state.clone()),
+            path,
+            &[(
+                "authorization",
+                format!("Bearer {}", agent_token("collections-agent")),
+            )],
+            chat.clone(),
+        )
+        .await;
+    }
+    // The governed route itself, without a mandate the gateway issued.
+    for body in [
+        chat.clone(),
+        json!({
+            "mandate_id": "not-issued",
+            "request_id": "ungoverned-probe",
+            "subject_ref": SUBJECT,
+            "prompt": "synthetic prompt"
+        }),
+    ] {
+        let (status, _) = send(
+            agent_router(state.clone()),
+            "/v1/models/collections/invoke",
+            &[(
+                "authorization",
+                format!("Bearer {}", agent_token("collections-agent")),
+            )],
+            body,
+        )
+        .await;
+        assert_ne!(status, axum::http::StatusCode::OK);
+    }
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "a request reached Ollama without governance"
+    );
+}
