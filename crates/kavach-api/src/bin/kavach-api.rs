@@ -187,6 +187,10 @@ struct AgentArgs {
     hsm_timeout_ms: u64,
 }
 
+/// The refusal for a Postgres credit-only start without a checkpoint key:
+/// it names every way to provide one.
+const MISSING_CREDIT_CHECKPOINT_KEY: &str = "credit checkpoints need a signing key: run the checkpoint-key-init service (pilot compose), set --checkpoint-keys-dir / KAVACH_CHECKPOINT_KEYS_DIR, or hold it in an HSM with --hsm-keys checkpoint";
+
 impl AgentArgs {
     fn credit_checkpoint_config(
         &self,
@@ -205,10 +209,13 @@ impl AgentArgs {
         }
         let keys_dir = match &self.checkpoint_keys_dir {
             Some(dir) => dir.clone(),
-            None if hsm.as_ref().is_some_and(|h| h.roles.contains(&HsmRole::Checkpoint)) => {
+            None if hsm
+                .as_ref()
+                .is_some_and(|h| h.roles.contains(&HsmRole::Checkpoint)) =>
+            {
                 PathBuf::new()
             }
-            None => return Err("Postgres credit-only deployments need --checkpoint-keys-dir (or --hsm-keys checkpoint)".into()),
+            None => return Err(MISSING_CREDIT_CHECKPOINT_KEY.into()),
         };
         Ok(Some(kavach_api::dataplane::CreditCheckpointConfig {
             keys_dir,
@@ -925,6 +932,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let agent_only = cli.agents.agent_only;
     let invalid = |msg: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg);
     let limits = cli.listener_limits().map_err(invalid)?;
+    refuse_without_credit_checkpoint_key(&cli);
     let (config, console_login) = cli.into_config().map_err(invalid)?;
     if ha_active_passive && !matches!(&config.evidence_store, EvidenceStoreKind::Postgres { .. }) {
         return Err(invalid("--ha-active-passive requires Postgres storage".into()).into());
@@ -1128,6 +1136,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     Ok(())
 }
 
+/// A Postgres credit-only start without a checkpoint key is a configuration
+/// refusal (`EX_CONFIG`) that names the fix; other configuration errors are
+/// reported by `into_config` as before.
+fn refuse_without_credit_checkpoint_key(cli: &Cli) {
+    let postgres = matches!(cli.evidence_store, EvidenceStoreArg::Postgres);
+    if cli
+        .agents
+        .credit_checkpoint_config(postgres)
+        .err()
+        .as_deref()
+        == Some(MISSING_CREDIT_CHECKPOINT_KEY)
+    {
+        eprintln!("kavach-api: {MISSING_CREDIT_CHECKPOINT_KEY}");
+        std::process::exit(kavach_api::hardening::EXIT_REFUSED);
+    }
+}
+
 /// Prints every violation and exits with `EX_CONFIG`; returns when there is
 /// none.
 fn refuse_unless_hardened(violations: &[kavach_api::hardening::Violation]) {
@@ -1287,7 +1312,10 @@ mod review_snapshot_cli_tests {
         let cli =
             Cli::try_parse_from(["kavach-api", "--pack", "pack.yaml", "--model", "model.yaml"])
                 .expect("parse defaults");
-        assert!(cli.agents.credit_checkpoint_config(true).is_err());
+        assert_eq!(
+            cli.agents.credit_checkpoint_config(true).unwrap_err(),
+            MISSING_CREDIT_CHECKPOINT_KEY
+        );
 
         let cli = Cli::try_parse_from([
             "kavach-api",
