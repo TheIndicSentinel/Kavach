@@ -122,6 +122,26 @@ pub(crate) fn shown_endpoint(endpoint: &str) -> String {
     origin_of(endpoint).unwrap_or_else(|| "(unparseable)".into())
 }
 
+/// Shown when a database URL does not parse.
+pub const UNPARSEABLE_DATABASE_URL: &str = "<unparseable database url>";
+
+/// How every log line, error and `Debug` print names a database URL:
+/// `scheme://host[:port]/database`, or [`UNPARSEABLE_DATABASE_URL`]. Never
+/// the user, password or query (`options`, `password`, `sslkey`, ...).
+#[must_use]
+pub fn shown_database_url(url: &str) -> String {
+    let Ok(parsed) = Url::parse(url) else {
+        return UNPARSEABLE_DATABASE_URL.into();
+    };
+    let host = parsed.host_str().unwrap_or_default();
+    let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let database = parsed
+        .path_segments()
+        .and_then(|mut segments| segments.next())
+        .unwrap_or_default();
+    format!("{}://{host}{port}/{database}", parsed.scheme())
+}
+
 #[cfg(unix)]
 fn mode_of(path: &Path) -> Result<Option<u32>, ()> {
     use std::os::unix::fs::PermissionsExt;
@@ -241,3 +261,49 @@ pub fn refusal(program: &str, violations: &[Violation]) -> String {
 
 /// The exit status of a refused start (`EX_CONFIG`).
 pub const EXIT_REFUSED: i32 = 78;
+
+#[cfg(test)]
+mod database_url_tests {
+    use super::*;
+
+    #[test]
+    fn a_database_url_shows_scheme_host_port_and_database_only() {
+        let url = "postgres://kavach_runtime:s3cr%40t-pw@db.internal:5433/kavach\
+                   ?sslmode=verify-full&password=other-pw&options=-c%20search_path%3Dkt_1";
+        let shown = shown_database_url(url);
+        assert_eq!(shown, "postgres://db.internal:5433/kavach");
+        for hidden in [
+            "kavach_runtime",
+            "s3cr",
+            "other-pw",
+            "sslmode",
+            "search_path",
+        ] {
+            assert!(!shown.contains(hidden), "{hidden} in {shown}");
+        }
+        assert_eq!(
+            shown_database_url("postgresql://u:p@localhost/kavach_test"),
+            "postgresql://localhost/kavach_test"
+        );
+        assert_eq!(
+            shown_database_url("postgres://u:p@[::1]:5432/kavach"),
+            "postgres://[::1]:5432/kavach"
+        );
+        // Credentials with no host do not parse as a URL: the placeholder.
+        assert_eq!(
+            shown_database_url("postgres://u:p@/kavach?host=/var/run/postgresql"),
+            UNPARSEABLE_DATABASE_URL
+        );
+    }
+
+    #[test]
+    fn an_unparseable_database_url_shows_a_placeholder() {
+        for url in [
+            "host=db user=kavach password=s3cret dbname=kavach",
+            "not a url with s3cret",
+            "",
+        ] {
+            assert_eq!(shown_database_url(url), UNPARSEABLE_DATABASE_URL);
+        }
+    }
+}

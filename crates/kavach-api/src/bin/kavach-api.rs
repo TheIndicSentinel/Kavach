@@ -582,7 +582,7 @@ struct Cli {
 
     /// When set, `/v1/evaluate` requires an HMAC v2 signature
     /// (`X-Kavach-Timestamp`, `X-Kavach-Nonce`, `X-Kavach-Signature`; ADR-008).
-    #[arg(long, env = "KAVACH_HMAC_SECRET")]
+    #[arg(long, env = "KAVACH_HMAC_SECRET", hide_env_values = true)]
     hmac_secret: Option<String>,
 
     #[command(flatten)]
@@ -597,7 +597,7 @@ struct Cli {
     #[arg(long, value_enum, default_value = "memory")]
     evidence_store: EvidenceStoreArg,
 
-    #[arg(long, env = "KAVACH_DATABASE_URL")]
+    #[arg(long, env = "KAVACH_DATABASE_URL", hide_env_values = true)]
     database_url: Option<String>,
 
     /// Enable active/passive Postgres lease ownership (HA reference plan).
@@ -606,7 +606,7 @@ struct Cli {
 
     /// Owner role that runs migrations. When set, `--database-url` should be
     /// the least-privilege `kavach_runtime` role and never migrates.
-    #[arg(long, env = "KAVACH_MIGRATION_DATABASE_URL")]
+    #[arg(long, env = "KAVACH_MIGRATION_DATABASE_URL", hide_env_values = true)]
     migration_database_url: Option<String>,
 
     /// Extra CA certificates (PEM) trusted for the Postgres server's
