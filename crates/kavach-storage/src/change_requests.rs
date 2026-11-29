@@ -195,6 +195,7 @@ pub enum GovernanceEffect {
 /// The request an effect is applied for.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Applying<'a> {
+    pub tenant_id: &'a str,
     pub request_id: &'a str,
     pub proposer: &'a str,
     pub approver: &'a str,
@@ -270,21 +271,22 @@ impl ChangeRequestBackend {
         }
     }
 
-    pub async fn get(&self, id: &str) -> Result<ChangeRequest, ChangeStoreError> {
+    pub async fn get(&self, tenant_id: &str, id: &str) -> Result<ChangeRequest, ChangeStoreError> {
         match self {
-            Self::Memory(store) => store.get(id),
-            Self::Postgres(store) => store.get(id).await,
+            Self::Memory(store) => store.get(tenant_id, id),
+            Self::Postgres(store) => store.get(tenant_id, id).await,
         }
     }
 
     pub async fn list(
         &self,
+        tenant_id: &str,
         status: Option<ChangeStatus>,
         limit: u32,
     ) -> Result<Vec<ChangeRequest>, ChangeStoreError> {
         match self {
-            Self::Memory(store) => store.list(status, limit),
-            Self::Postgres(store) => store.list(status, i64::from(limit)).await,
+            Self::Memory(store) => store.list(tenant_id, status, limit),
+            Self::Postgres(store) => store.list(tenant_id, status, i64::from(limit)).await,
         }
     }
 
@@ -344,16 +346,17 @@ impl MemoryChangeStore {
         Ok(())
     }
 
-    fn get(&self, id: &str) -> Result<ChangeRequest, ChangeStoreError> {
+    fn get(&self, tenant_id: &str, id: &str) -> Result<ChangeRequest, ChangeStoreError> {
         self.lock()?
             .iter()
-            .find(|request| request.id == id)
+            .find(|request| request.tenant_id == tenant_id && request.id == id)
             .cloned()
             .ok_or_else(|| ChangeStoreError::NotFound(id.into()))
     }
 
     fn list(
         &self,
+        tenant_id: &str,
         status: Option<ChangeStatus>,
         limit: u32,
     ) -> Result<Vec<ChangeRequest>, ChangeStoreError> {
@@ -361,7 +364,9 @@ impl MemoryChangeStore {
             .lock()?
             .iter()
             .rev()
-            .filter(|request| status.is_none_or(|s| request.status == s))
+            .filter(|request| {
+                request.tenant_id == tenant_id && status.is_none_or(|s| request.status == s)
+            })
             .take(limit as usize)
             .cloned()
             .collect())
@@ -385,7 +390,9 @@ impl MemoryChangeStore {
         let mut requests = self.lock()?;
         let request = requests
             .iter_mut()
-            .find(|request| request.id == close.request_id)
+            .find(|request| {
+                request.tenant_id == close.audit.tenant_id && request.id == close.request_id
+            })
             .ok_or_else(|| ChangeStoreError::NotFound(close.request_id.clone()))?;
         if request.status != ChangeStatus::Pending {
             return Err(ChangeStoreError::NotPending(Box::new(request.clone())));
@@ -398,7 +405,9 @@ impl MemoryChangeStore {
         let mut requests = self.lock()?;
         let request = requests
             .iter_mut()
-            .find(|request| request.id == commit.request_id)
+            .find(|request| {
+                request.tenant_id == commit.audit.tenant_id && request.id == commit.request_id
+            })
             .ok_or_else(|| ChangeStoreError::NotFound(commit.request_id.clone()))?;
         if request.status != ChangeStatus::Pending {
             return Err(ChangeStoreError::NotPending(Box::new(request.clone())));
@@ -428,7 +437,7 @@ impl MemoryChangeStore {
 
         let version = self
             .admin
-            .get_runtime_pointers()
+            .get_runtime_pointers_for_tenant(&request.tenant_id)
             .map_err(io)?
             .map_or(0, |p| p.version);
         let stale = match commit.expected_pointer_version {
@@ -438,7 +447,7 @@ impl MemoryChangeStore {
             _ => commit
                 .effects
                 .iter()
-                .map(|effect| self.check_effect(effect))
+                .map(|effect| self.check_effect(&request.tenant_id, effect))
                 .collect::<Result<Vec<_>, _>>()?
                 .into_iter()
                 .flatten()
@@ -454,6 +463,7 @@ impl MemoryChangeStore {
         }
 
         let applying = Applying {
+            tenant_id: &request.tenant_id,
             request_id: &request.id,
             proposer: &request.proposer,
             approver: &commit.approver,
@@ -481,21 +491,26 @@ impl MemoryChangeStore {
         applying: Applying<'_>,
     ) -> Result<(), ChangeStoreError> {
         let Applying {
-            proposer, approver, ..
+            tenant_id,
+            proposer,
+            approver,
+            ..
         } = applying;
         match effect {
             GovernanceEffect::None => {}
             GovernanceEffect::SetPointers(pointers) => {
                 self.admin
-                    .set_runtime_pointers(pointers.clone())
+                    .set_runtime_pointers_for_tenant(tenant_id, pointers.clone())
                     .map_err(io)?;
             }
             GovernanceEffect::SetModelState(state) => {
-                self.admin.set_model_state(state.clone()).map_err(io)?;
+                self.admin
+                    .set_model_state(tenant_id, state.clone())
+                    .map_err(io)?;
             }
             GovernanceEffect::SetRetentionDays { days, .. } => {
                 self.retention
-                    .set_settings(*days, proposer, approver)
+                    .set_settings(tenant_id, *days, proposer, approver)
                     .map_err(io)?;
             }
             GovernanceEffect::Tombstone {
@@ -503,13 +518,19 @@ impl MemoryChangeStore {
                 reason,
             } => {
                 self.retention
-                    .tombstone(evidence_id, *reason, proposer, approver)
+                    .tombstone(tenant_id, evidence_id, *reason, proposer, approver)
                     .map_err(io)?;
             }
             GovernanceEffect::TombstoneSet { evidence_ids, .. } => {
                 for evidence_id in evidence_ids {
                     self.retention
-                        .tombstone(evidence_id, TombstoneReason::Retention, proposer, approver)
+                        .tombstone(
+                            tenant_id,
+                            evidence_id,
+                            TombstoneReason::Retention,
+                            proposer,
+                            approver,
+                        )
                         .map_err(io)?;
                 }
             }
@@ -539,14 +560,18 @@ impl MemoryChangeStore {
 
     /// Memory mode cannot re-derive retention candidates (the API holds the
     /// events); it checks that nothing in the set was tombstoned meanwhile.
-    fn check_effect(&self, effect: &GovernanceEffect) -> Result<Option<String>, ChangeStoreError> {
+    fn check_effect(
+        &self,
+        tenant_id: &str,
+        effect: &GovernanceEffect,
+    ) -> Result<Option<String>, ChangeStoreError> {
         let ids: Vec<&String> = match effect {
             GovernanceEffect::SetRetentionDays {
                 expected_current, ..
             } => {
                 let current = self
                     .retention
-                    .get_settings()
+                    .get_settings(tenant_id)
                     .map_err(io)?
                     .evidence_retention_days;
                 return Ok((current != *expected_current).then(|| {
@@ -573,7 +598,7 @@ impl MemoryChangeStore {
             _ => return Ok(None),
         };
         for id in ids {
-            if self.retention.is_tombstoned(id).map_err(io)? {
+            if self.retention.is_tombstoned(tenant_id, id).map_err(io)? {
                 return Ok(Some(format!("evidence already tombstoned: {id}")));
             }
         }
@@ -611,6 +636,7 @@ pub fn decision_audit(
     reason: Option<&str>,
 ) -> AuditInsert {
     AuditInsert {
+        tenant_id: request.tenant_id.clone(),
         acting_as_superadmin: false,
         action: action.into(),
         resource_type: "change_request".into(),

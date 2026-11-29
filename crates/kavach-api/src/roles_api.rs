@@ -391,7 +391,7 @@ async fn review_rows(
         let (proposer, approver) = match binding.granted_by_change_request.as_deref() {
             None => (BOOTSTRAP_ACTOR.to_string(), String::new()),
             Some(id) => {
-                let request = state.changes().get(id).await.map_err(|_| {
+                let request = state.changes().get(tenant, id).await.map_err(|_| {
                     ApiError::Unavailable("the granting change request could not be read".into())
                 })?;
                 (request.proposer, request.decided_by.unwrap_or_default())
@@ -451,6 +451,7 @@ pub async fn access_review(
     state
         .admin()
         .append_audit(AuditInsert {
+            tenant_id: state.tenant_id().into(),
             acting_as_superadmin: decision.acting_as_superadmin,
             action: ACCESS_REVIEW_AUDIT_ACTION.into(),
             resource_type: "access_review".into(),

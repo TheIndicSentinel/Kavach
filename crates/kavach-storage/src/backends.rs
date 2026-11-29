@@ -46,18 +46,22 @@ impl EvidenceStore for EvidenceBackend {
 }
 
 pub enum IncidentBackend {
-    Memory(Arc<MemoryIncidentStore>),
+    Memory(Arc<MemoryIncidentStore>, String),
     Postgres(PostgresIncidentStore),
 }
 
 impl IncidentBackend {
     pub fn memory() -> Self {
-        Self::Memory(Arc::new(MemoryIncidentStore::default()))
+        Self::memory_for_tenant("default")
+    }
+
+    pub fn memory_for_tenant(tenant_id: &str) -> Self {
+        Self::Memory(Arc::new(MemoryIncidentStore::default()), tenant_id.into())
     }
 
     pub async fn list(&self, limit: u32) -> Result<Vec<IncidentRecord>, IncidentStoreError> {
         match self {
-            Self::Memory(store) => store.list(limit),
+            Self::Memory(store, tenant_id) => store.list(tenant_id, limit),
             Self::Postgres(store) => store.list(i64::from(limit)).await,
         }
     }
@@ -66,7 +70,7 @@ impl IncidentBackend {
 impl Clone for IncidentBackend {
     fn clone(&self) -> Self {
         match self {
-            Self::Memory(store) => Self::Memory(Arc::clone(store)),
+            Self::Memory(store, tenant_id) => Self::Memory(Arc::clone(store), tenant_id.clone()),
             Self::Postgres(store) => Self::Postgres(store.clone()),
         }
     }
@@ -78,8 +82,8 @@ impl kavach_evaluate::IncidentRecorder for IncidentBackend {
         incident: kavach_evaluate::EvaluateIncident,
     ) -> Result<(), kavach_evaluate::IncidentWriteError> {
         match self {
-            Self::Memory(store) => store
-                .record_incident(incident)
+            Self::Memory(store, tenant_id) => store
+                .record_incident_for_tenant(tenant_id, incident)
                 .map_err(|e| kavach_evaluate::IncidentWriteError(e.to_string())),
             Self::Postgres(store) => store.record(incident),
         }
@@ -87,49 +91,59 @@ impl kavach_evaluate::IncidentRecorder for IncidentBackend {
 }
 
 pub enum BatchJobBackend {
-    Memory(Arc<MemoryBatchJobStore>),
+    Memory(Arc<MemoryBatchJobStore>, String),
     Postgres(PostgresBatchJobStore),
 }
 
 impl BatchJobBackend {
     pub fn memory() -> Self {
-        Self::Memory(Arc::new(MemoryBatchJobStore::default()))
+        Self::memory_for_tenant("default")
+    }
+
+    pub fn memory_for_tenant(tenant_id: &str) -> Self {
+        Self::Memory(Arc::new(MemoryBatchJobStore::default()), tenant_id.into())
     }
 
     pub async fn list(&self, limit: u32) -> Result<Vec<BatchJobRecord>, JobQueryError> {
         match self {
-            Self::Memory(store) => store.list(limit),
+            Self::Memory(store, tenant_id) => store.list(tenant_id, limit),
             Self::Postgres(store) => store.list(i64::from(limit)).await,
         }
     }
 
     pub async fn get(&self, job_id: &str) -> Result<BatchJobRecord, JobQueryError> {
         match self {
-            Self::Memory(store) => store.get(job_id),
+            Self::Memory(store, tenant_id) => store.get(tenant_id, job_id),
             Self::Postgres(store) => store.get(job_id).await,
         }
     }
 
     pub fn seed_test_job(&self, record: BatchJobRecord) {
-        if let Self::Memory(store) = self {
+        if let Self::Memory(store, tenant_id) = self {
+            let mut record = record;
+            record.tenant_id.clone_from(tenant_id);
             let _ = store.insert(record);
         }
     }
 }
 
 pub enum AdminBackend {
-    Memory(Arc<MemoryAdminStore>),
+    Memory(Arc<MemoryAdminStore>, String),
     Postgres(PostgresAdminStore),
 }
 
 impl AdminBackend {
     pub fn memory() -> Self {
-        Self::Memory(Arc::new(MemoryAdminStore::default()))
+        Self::memory_for_tenant("default")
+    }
+
+    pub fn memory_for_tenant(tenant_id: &str) -> Self {
+        Self::Memory(Arc::new(MemoryAdminStore::default()), tenant_id.into())
     }
 
     pub async fn append_audit(&self, insert: AuditInsert) -> Result<AuditEntry, AdminStoreError> {
         match self {
-            Self::Memory(store) => store.append_audit(insert),
+            Self::Memory(store, _) => store.append_audit(insert),
             Self::Postgres(store) => store.append_audit(insert).await,
         }
     }
@@ -141,21 +155,25 @@ impl AdminBackend {
         insert: AuditInsert,
     ) -> Result<bool, AdminStoreError> {
         match self {
-            Self::Memory(store) => store.append_audit_once(key, insert),
+            Self::Memory(store, _) => store.append_audit_once(key, insert),
             Self::Postgres(store) => store.append_audit_once(key, insert).await,
         }
     }
 
-    pub async fn list_audit(&self, limit: u32) -> Result<Vec<AuditEntry>, AdminStoreError> {
+    pub async fn list_audit(
+        &self,
+        tenant_id: &str,
+        limit: u32,
+    ) -> Result<Vec<AuditEntry>, AdminStoreError> {
         match self {
-            Self::Memory(store) => store.list_audit(limit),
-            Self::Postgres(store) => store.list_audit(i64::from(limit)).await,
+            Self::Memory(store, _) => store.list_audit(tenant_id, limit),
+            Self::Postgres(store) => store.list_audit(tenant_id, i64::from(limit)).await,
         }
     }
 
     pub async fn get_runtime_pointers(&self) -> Result<Option<RuntimePointers>, AdminStoreError> {
         match self {
-            Self::Memory(store) => store.get_runtime_pointers(),
+            Self::Memory(store, tenant_id) => store.get_runtime_pointers_for_tenant(tenant_id),
             Self::Postgres(store) => store.get_runtime_pointers().await,
         }
     }
@@ -165,7 +183,9 @@ impl AdminBackend {
         pointers: RuntimePointers,
     ) -> Result<(), AdminStoreError> {
         match self {
-            Self::Memory(store) => store.set_runtime_pointers(pointers),
+            Self::Memory(store, tenant_id) => {
+                store.set_runtime_pointers_for_tenant(tenant_id, pointers)
+            }
             Self::Postgres(store) => store.set_runtime_pointers(pointers).await,
         }
     }
@@ -176,64 +196,76 @@ impl AdminBackend {
         pointers: RuntimePointers,
     ) -> Result<bool, AdminStoreError> {
         match self {
-            Self::Memory(store) => store.insert_pointers_if_absent(pointers),
+            Self::Memory(store, tenant_id) => {
+                store.insert_pointers_if_absent_for_tenant(tenant_id, pointers)
+            }
             Self::Postgres(store) => store.insert_pointers_if_absent(&pointers).await,
         }
     }
 
     pub async fn get_model_state(
         &self,
+        tenant_id: &str,
         model_id: &str,
     ) -> Result<Option<ModelState>, AdminStoreError> {
         match self {
-            Self::Memory(store) => store.get_model_state(model_id),
-            Self::Postgres(store) => store.get_model_state(model_id).await,
+            Self::Memory(store, _) => store.get_model_state(tenant_id, model_id),
+            Self::Postgres(store) => store.get_model_state(tenant_id, model_id).await,
         }
     }
 
-    pub async fn list_model_states(&self) -> Result<Vec<ModelState>, AdminStoreError> {
+    pub async fn list_model_states(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<ModelState>, AdminStoreError> {
         match self {
-            Self::Memory(store) => store.list_model_states(),
-            Self::Postgres(store) => store.list_model_states().await,
+            Self::Memory(store, _) => store.list_model_states(tenant_id),
+            Self::Postgres(store) => store.list_model_states(tenant_id).await,
         }
     }
 
     pub async fn insert_model_state_if_absent(
         &self,
+        tenant_id: &str,
         state: ModelState,
     ) -> Result<bool, AdminStoreError> {
         match self {
-            Self::Memory(store) => store.insert_model_state_if_absent(state),
-            Self::Postgres(store) => store.insert_model_state_if_absent(&state).await,
+            Self::Memory(store, _) => store.insert_model_state_if_absent(tenant_id, state),
+            Self::Postgres(store) => store.insert_model_state_if_absent(tenant_id, &state).await,
         }
     }
 
     /// Most recent audit row for `action` on `resource_id`.
     pub async fn last_audit(
         &self,
+        tenant_id: &str,
         action: &str,
         resource_id: &str,
     ) -> Result<Option<AuditEntry>, AdminStoreError> {
         match self {
-            Self::Memory(store) => store.last_audit(action, resource_id),
-            Self::Postgres(store) => store.last_audit(action, resource_id).await,
+            Self::Memory(store, _) => store.last_audit(tenant_id, action, resource_id),
+            Self::Postgres(store) => store.last_audit(tenant_id, action, resource_id).await,
         }
     }
 }
 
 pub enum RetentionBackend {
-    Memory(Arc<MemoryRetentionStore>),
+    Memory(Arc<MemoryRetentionStore>, String),
     Postgres(PostgresRetentionStore),
 }
 
 impl RetentionBackend {
     pub fn memory() -> Self {
-        Self::Memory(Arc::new(MemoryRetentionStore::default()))
+        Self::memory_for_tenant("default")
+    }
+
+    pub fn memory_for_tenant(tenant_id: &str) -> Self {
+        Self::Memory(Arc::new(MemoryRetentionStore::default()), tenant_id.into())
     }
 
     pub async fn get_settings(&self) -> Result<RetentionSettings, RetentionStoreError> {
         match self {
-            Self::Memory(store) => store.get_settings(),
+            Self::Memory(store, tenant_id) => store.get_settings(tenant_id),
             Self::Postgres(store) => store.get_settings().await,
         }
     }
@@ -245,7 +277,9 @@ impl RetentionBackend {
         approver: &str,
     ) -> Result<RetentionSettings, RetentionStoreError> {
         match self {
-            Self::Memory(store) => store.set_settings(evidence_retention_days, actor, approver),
+            Self::Memory(store, tenant_id) => {
+                store.set_settings(tenant_id, evidence_retention_days, actor, approver)
+            }
             Self::Postgres(store) => {
                 store
                     .set_settings(evidence_retention_days, actor, approver)
@@ -262,7 +296,9 @@ impl RetentionBackend {
         approver: &str,
     ) -> Result<TombstoneRecord, RetentionStoreError> {
         match self {
-            Self::Memory(store) => store.tombstone(evidence_id, reason, actor, approver),
+            Self::Memory(store, tenant_id) => {
+                store.tombstone(tenant_id, evidence_id, reason, actor, approver)
+            }
             Self::Postgres(store) => store.tombstone(evidence_id, reason, actor, approver).await,
         }
     }
@@ -274,14 +310,14 @@ impl RetentionBackend {
         cutoff: chrono::DateTime<chrono::Utc>,
     ) -> Result<Option<Vec<String>>, RetentionStoreError> {
         match self {
-            Self::Memory(_) => Ok(None),
+            Self::Memory(_, _) => Ok(None),
             Self::Postgres(store) => store.candidates(cutoff).await.map(Some),
         }
     }
 
     pub async fn is_tombstoned(&self, evidence_id: &str) -> Result<bool, RetentionStoreError> {
         match self {
-            Self::Memory(store) => store.is_tombstoned(evidence_id),
+            Self::Memory(store, tenant_id) => store.is_tombstoned(tenant_id, evidence_id),
             Self::Postgres(store) => store.is_tombstoned(evidence_id).await,
         }
     }
@@ -291,7 +327,7 @@ impl RetentionBackend {
         limit: u32,
     ) -> Result<Vec<TombstoneRecord>, RetentionStoreError> {
         match self {
-            Self::Memory(store) => store.list_tombstones(limit),
+            Self::Memory(store, tenant_id) => store.list_tombstones(tenant_id, limit),
             Self::Postgres(store) => store.list_tombstones(i64::from(limit)).await,
         }
     }
@@ -303,13 +339,13 @@ impl RetentionBackend {
         approver: &str,
     ) -> Result<RetentionApplyReport, RetentionStoreError> {
         match self {
-            Self::Memory(store) => {
+            Self::Memory(store, tenant_id) => {
                 let candidates = memory_candidates.ok_or_else(|| {
                     RetentionStoreError::Io(
                         "memory retention requires candidate evidence ids".into(),
                     )
                 })?;
-                store.apply_retention(candidates, actor, approver)
+                store.apply_retention(tenant_id, candidates, actor, approver)
             }
             Self::Postgres(store) => store.apply_retention(actor, approver).await,
         }

@@ -30,7 +30,6 @@ use crate::governance::RuntimeResponse;
 use crate::registry::pack_source_path;
 
 pub const DEFAULT_CHANGE_TTL_HOURS: u64 = 24;
-const TENANT: &str = "default";
 const NO_APPROVER: &str = "-";
 const MAX_REASON_CHARS: usize = 1000;
 
@@ -359,7 +358,7 @@ impl AppState {
         let now = Utc::now();
         let mut request = ChangeRequest {
             id: uuid::Uuid::new_v4().to_string(),
-            tenant_id: TENANT.into(),
+            tenant_id: self.tenant_id().into(),
             kind: proposal.kind,
             params: prepared.params,
             binding: prepared.binding,
@@ -377,6 +376,7 @@ impl AppState {
         };
         request.change_digest = change_digest(&request)?;
         let audit = AuditInsert {
+            tenant_id: request.tenant_id.clone(),
             acting_as_superadmin: proposer.acting_as_superadmin,
             action: "change_request_proposed".into(),
             resource_type: "change_request".into(),
@@ -418,7 +418,11 @@ impl AppState {
         }
         let approver_key = approver.identity_key();
         let _guard = self.governance_lock.lock().await;
-        let request = self.changes.get(id).await.map_err(store_error)?;
+        let request = self
+            .changes
+            .get(self.tenant_id(), id)
+            .await
+            .map_err(store_error)?;
         if request.status == ChangeStatus::Applied
             && request.decided_by_key.as_deref() == Some(approver_key.as_str())
             && request.change_digest == echoed_digest
@@ -601,6 +605,7 @@ impl AppState {
             expected_pointer_version: prepared.expected_version,
             effects: prepared.effects,
             audit: AuditInsert {
+                tenant_id: request.tenant_id.clone(),
                 acting_as_superadmin: approver.acting_as_superadmin,
                 action: request.kind.as_str().into(),
                 resource_type: prepared.resource_type.into(),
@@ -635,7 +640,11 @@ impl AppState {
     ) -> Result<ChangeRequest, ApiError> {
         let reason = validate_reason(reason)?;
         let _guard = self.governance_lock.lock().await;
-        let request = self.changes.get(id).await.map_err(store_error)?;
+        let request = self
+            .changes
+            .get(self.tenant_id(), id)
+            .await
+            .map_err(store_error)?;
         if checker.identity_key() == request.proposer_key || checker.id == request.proposer {
             return Err(ApiError::ForbiddenBecause(
                 "the proposer cancels a request; rejection is for another principal".into(),
@@ -657,7 +666,11 @@ impl AppState {
         id: &str,
     ) -> Result<ChangeRequest, ApiError> {
         let _guard = self.governance_lock.lock().await;
-        let request = self.changes.get(id).await.map_err(store_error)?;
+        let request = self
+            .changes
+            .get(self.tenant_id(), id)
+            .await
+            .map_err(store_error)?;
         if proposer.identity_key() != request.proposer_key {
             return Err(ApiError::ForbiddenBecause(
                 "only the proposer can cancel a change request".into(),
@@ -683,6 +696,7 @@ impl AppState {
                 by_key: by.identity_key(),
                 outcome: json!({ "reason": reason }),
                 audit: AuditInsert {
+                    tenant_id: request.tenant_id.clone(),
                     acting_as_superadmin: by.acting_as_superadmin,
                     ..kavach_storage::decision_audit(request, &action, &by.id, Some(reason))
                 },
@@ -1467,7 +1481,7 @@ impl AppState {
             .await?;
         if self
             .admin
-            .get_model_state(&model.model_id)
+            .get_model_state(self.tenant_id(), &model.model_id)
             .await
             .map_err(|e| ApiError::Internal(format!("model state: {e}")))?
             .is_none()
@@ -1575,7 +1589,7 @@ impl AppState {
 
         let governed = self
             .admin
-            .get_model_state(&yaml.model_id)
+            .get_model_state(self.tenant_id(), &yaml.model_id)
             .await
             .map_err(|e| ApiError::Internal(format!("model state: {e}")))?;
         let model = match &governed {

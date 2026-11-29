@@ -88,7 +88,7 @@ async fn start(root: &Path, url: &str, pack: &str) -> Result<Arc<AppState>, Stri
 async fn audit_actions(state: &AppState) -> Vec<String> {
     state
         .admin()
-        .list_audit(50)
+        .list_audit(state.tenant_id(), 50)
         .await
         .unwrap()
         .into_iter()
@@ -1016,7 +1016,7 @@ async fn the_superadmin_bootstrap_applies_once_at_startup() {
     assert!(subjects.contains(&"alice") && subjects.contains(&"bob"));
     let flagged: Vec<_> = state
         .admin()
-        .list_audit(50)
+        .list_audit("bank-a", 50)
         .await
         .unwrap()
         .into_iter()
@@ -1200,11 +1200,10 @@ async fn the_role_endpoints_show_only_their_tenant_and_refuse_an_unaudited_expor
             .filter(|a| *a == kavach_api::roles_api::ACCESS_REVIEW_AUDIT_ACTION)
             .count()
     };
-    assert_eq!(
-        exported(a.clone()).await,
-        2,
-        "the audit log is shared; one export each"
-    );
+    // ADR-014 §2.3: the audit log is tenant scoped, so each bank sees only
+    // its own export.
+    assert_eq!(exported(a.clone()).await, 1, "bank-a sees its own export");
+    assert_eq!(exported(b.clone()).await, 1, "bank-b sees its own export");
 
     let pool = sqlx::PgPool::connect(&owner).await.unwrap();
     sqlx::query("REVOKE INSERT ON admin_audit_log FROM kavach_runtime")
@@ -1216,5 +1215,98 @@ async fn the_role_endpoints_show_only_their_tenant_and_refuse_an_unaudited_expor
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     let (status, _) = call(&app, "GET", "/v1/principals", &reader, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(exported(a).await, 2);
+    assert_eq!(exported(a).await, 1);
+}
+
+/// P0.8 (TEN-01): on Postgres, change requests, their decisions and their
+/// audit rows live in the configured tenant, and another tenant on the same
+/// database neither lists nor decides them.
+#[tokio::test(flavor = "multi_thread")]
+async fn change_requests_use_the_configured_tenant_on_postgres() {
+    let Some((owner, runtime)) = kavach_storage::testing::isolated_database_urls().await else {
+        return;
+    };
+    let root = registry();
+    let mut t2 = config(&root, &runtime, "v0.yaml", false);
+    t2.migration_database_url = Some(owner);
+    t2.roles.tenant_id = "t2".into();
+    let mut other = t2.clone();
+    other.roles.tenant_id = "default".into();
+    let t2_state = start_with(&t2).await.expect("t2");
+    let other_state = start_with(&other).await.expect("default");
+    let (t2_app, other_app) = (router(t2_state.clone()), router(other_state.clone()));
+    let admin = as_principal("admin-1");
+
+    let (status, approved) = propose(
+        &t2_app,
+        &admin,
+        "update_retention",
+        json!({ "evidence_retention_days": 90 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{approved}");
+    assert_eq!(approved["tenant_id"], "t2", "{approved}");
+    let (status, _) = approve(&other_app, &as_principal("admin-2"), &approved).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "another tenant cannot decide it"
+    );
+    let (status, body) = approve(&t2_app, &as_principal("admin-2"), &approved).await;
+    assert_eq!(status, StatusCode::OK, "approve in t2: {body}");
+
+    let (_, rejected) = propose(
+        &t2_app,
+        &admin,
+        "update_retention",
+        json!({ "evidence_retention_days": 120 }),
+    )
+    .await;
+    let id = rejected["id"].as_str().unwrap();
+    let (status, body) = call(
+        &t2_app,
+        "POST",
+        &format!("/v1/change-requests/{id}/reject"),
+        &as_principal("admin-2"),
+        Some(json!({ "reason": "not this quarter" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reject in t2: {body}");
+
+    let listed = |app: axum::Router| async move {
+        let (status, body) = call(
+            &app,
+            "GET",
+            "/v1/change-requests",
+            &as_principal("admin-1"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        body.as_array().expect("a list").len()
+    };
+    assert_eq!(listed(t2_app.clone()).await, 2);
+    assert_eq!(listed(other_app.clone()).await, 0);
+
+    let actions = |state: Arc<AppState>, tenant: &'static str| async move {
+        state
+            .admin()
+            .list_audit(tenant, 50)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.action)
+            .collect::<Vec<_>>()
+    };
+    let in_t2 = actions(t2_state.clone(), "t2").await;
+    assert!(
+        in_t2.iter().any(|a| a == "change_request_proposed"),
+        "{in_t2:?}"
+    );
+    assert!(in_t2.iter().any(|a| a == "update_retention"), "{in_t2:?}");
+    let in_default = actions(other_state, "default").await;
+    assert!(
+        !in_default.iter().any(|a| a == "change_request_proposed"),
+        "no change-request audit in default: {in_default:?}"
+    );
 }

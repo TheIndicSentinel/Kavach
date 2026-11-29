@@ -55,10 +55,11 @@ impl PostgresChangeStore {
         tx.commit().await.map_err(io)
     }
 
-    pub async fn get(&self, id: &str) -> Result<ChangeRequest, ChangeStoreError> {
+    pub async fn get(&self, tenant_id: &str, id: &str) -> Result<ChangeRequest, ChangeStoreError> {
         let row = sqlx::query_as::<_, Row>(&format!(
-            "SELECT {COLUMNS} FROM change_requests WHERE id = $1"
+            "SELECT {COLUMNS} FROM change_requests WHERE tenant_id = $1 AND id = $2"
         ))
+        .bind(tenant_id)
         .bind(id)
         .fetch_optional(&self.pool)
         .await
@@ -69,13 +70,16 @@ impl PostgresChangeStore {
 
     pub async fn list(
         &self,
+        tenant_id: &str,
         status: Option<ChangeStatus>,
         limit: i64,
     ) -> Result<Vec<ChangeRequest>, ChangeStoreError> {
         let rows = sqlx::query_as::<_, Row>(&format!(
             "SELECT {COLUMNS} FROM change_requests \
-            WHERE ($1::TEXT IS NULL OR status = $1) ORDER BY created_at DESC LIMIT $2"
+            WHERE tenant_id = $1 AND ($2::TEXT IS NULL OR status = $2) \
+            ORDER BY created_at DESC LIMIT $3"
         ))
+        .bind(tenant_id)
         .bind(status.map(ChangeStatus::as_str))
         .bind(limit)
         .fetch_all(&self.pool)
@@ -86,15 +90,18 @@ impl PostgresChangeStore {
 
     pub async fn close(&self, close: &CloseRequest) -> Result<ChangeRequest, ChangeStoreError> {
         let mut tx = self.pool.begin().await.map_err(io)?;
-        let request = lock_pending(&mut tx, &close.request_id).await?;
+        let request = lock_pending(&mut tx, &close.audit.tenant_id, &close.request_id).await?;
         let closed = decide(
             &mut tx,
+            &close.audit.tenant_id,
             &request.id,
-            close.status,
-            &close.by,
-            &close.by_key,
-            &close.outcome,
-            close.now,
+            Decision {
+                status: close.status,
+                by: &close.by,
+                by_key: &close.by_key,
+                outcome: &close.outcome,
+                now: close.now,
+            },
         )
         .await?;
         insert_audit(&mut *tx, &close.audit).await.map_err(io)?;
@@ -107,7 +114,7 @@ impl PostgresChangeStore {
         commit: ApprovalCommit,
     ) -> Result<ChangeRequest, ChangeStoreError> {
         let mut tx = self.pool.begin().await.map_err(io)?;
-        let request = lock_pending(&mut tx, &commit.request_id).await?;
+        let request = lock_pending(&mut tx, &commit.audit.tenant_id, &commit.request_id).await?;
         if request.change_digest != commit.change_digest {
             return Err(ChangeStoreError::DigestMismatch);
         }
@@ -119,12 +126,14 @@ impl PostgresChangeStore {
         }
 
         // Lock order: change request row, then the pointer row.
-        let version: i64 =
-            sqlx::query_scalar("SELECT version FROM runtime_pointers WHERE id = 1 FOR UPDATE")
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(io)?
-                .unwrap_or(0);
+        let version: i64 = sqlx::query_scalar(
+            "SELECT version FROM runtime_pointers WHERE tenant_id = $1 AND id = 1 FOR UPDATE",
+        )
+        .bind(&request.tenant_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(io)?
+        .unwrap_or(0);
         let stale = match commit.expected_pointer_version {
             Some(expected) if expected != version => Some(format!(
                 "stale_baseline: runtime pointer version {version}, request bound to {expected}"
@@ -132,7 +141,7 @@ impl PostgresChangeStore {
             _ => {
                 let mut reason = None;
                 for effect in &commit.effects {
-                    reason = check_effect(&mut tx, effect).await?;
+                    reason = check_effect(&mut tx, &request.tenant_id, effect).await?;
                     if reason.is_some() {
                         break;
                     }
@@ -151,6 +160,7 @@ impl PostgresChangeStore {
         }
 
         let applying = Applying {
+            tenant_id: &request.tenant_id,
             request_id: &request.id,
             proposer: &request.proposer,
             approver: &commit.approver,
@@ -162,12 +172,15 @@ impl PostgresChangeStore {
         insert_audit(&mut *tx, &commit.audit).await.map_err(io)?;
         let applied = decide(
             &mut tx,
+            &commit.audit.tenant_id,
             &request.id,
-            ChangeStatus::Applied,
-            &commit.approver,
-            &commit.approver_key,
-            &commit.outcome,
-            commit.now,
+            Decision {
+                status: ChangeStatus::Applied,
+                by: &commit.approver,
+                by_key: &commit.approver_key,
+                outcome: &commit.outcome,
+                now: commit.now,
+            },
         )
         .await?;
         tx.commit().await.map_err(io)?;
@@ -185,12 +198,15 @@ impl PostgresChangeStore {
     ) -> Result<ChangeRequest, ChangeStoreError> {
         let closed = decide(
             &mut tx,
+            &commit.audit.tenant_id,
             &request.id,
-            status,
-            &commit.approver,
-            &commit.approver_key,
-            &serde_json::json!({ "reason": reason }),
-            commit.now,
+            Decision {
+                status,
+                by: &commit.approver,
+                by_key: &commit.approver_key,
+                outcome: &serde_json::json!({ "reason": reason }),
+                now: commit.now,
+            },
         )
         .await?;
         let action = format!("change_request_{}", status.as_str());
@@ -207,11 +223,13 @@ impl PostgresChangeStore {
 
 async fn lock_pending(
     tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
     id: &str,
 ) -> Result<ChangeRequest, ChangeStoreError> {
     let request = sqlx::query_as::<_, Row>(&format!(
-        "SELECT {COLUMNS} FROM change_requests WHERE id = $1 FOR UPDATE"
+        "SELECT {COLUMNS} FROM change_requests WHERE tenant_id = $1 AND id = $2 FOR UPDATE"
     ))
+    .bind(tenant_id)
     .bind(id)
     .fetch_optional(&mut **tx)
     .await
@@ -225,26 +243,33 @@ async fn lock_pending(
     }
 }
 
+/// The closing state written onto a pending request.
+struct Decision<'a> {
+    status: ChangeStatus,
+    by: &'a str,
+    by_key: &'a str,
+    outcome: &'a Value,
+    now: DateTime<Utc>,
+}
+
 async fn decide(
     tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
     id: &str,
-    status: ChangeStatus,
-    by: &str,
-    by_key: &str,
-    outcome: &Value,
-    now: DateTime<Utc>,
+    decision: Decision<'_>,
 ) -> Result<ChangeRequest, ChangeStoreError> {
     sqlx::query_as::<_, Row>(&format!(
-        "UPDATE change_requests SET status = $2, decided_by = $3, decided_by_key = $4, \
-            outcome = $5, decided_at = $6 \
-        WHERE id = $1 AND status = 'pending' RETURNING {COLUMNS}"
+        "UPDATE change_requests SET status = $3, decided_by = $4, decided_by_key = $5, \
+            outcome = $6, decided_at = $7 \
+        WHERE tenant_id = $1 AND id = $2 AND status = 'pending' RETURNING {COLUMNS}"
     ))
+    .bind(tenant_id)
     .bind(id)
-    .bind(status.as_str())
-    .bind(by)
-    .bind(by_key)
-    .bind(outcome)
-    .bind(now)
+    .bind(decision.status.as_str())
+    .bind(decision.by)
+    .bind(decision.by_key)
+    .bind(decision.outcome)
+    .bind(decision.now)
     .fetch_one(&mut **tx)
     .await
     .map_err(io)?
@@ -254,27 +279,31 @@ async fn decide(
 /// Reads only; returns a reason when the effect can no longer apply as bound.
 async fn check_effect(
     tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
     effect: &GovernanceEffect,
 ) -> Result<Option<String>, ChangeStoreError> {
     match effect {
         GovernanceEffect::SetRetentionDays {
             expected_current, ..
         } => {
-            let current: i32 = sqlx::query_scalar(
-                "SELECT evidence_retention_days FROM tenant_settings WHERE id = 1 FOR UPDATE",
+            let current: Option<i32> = sqlx::query_scalar(
+                "SELECT evidence_retention_days FROM tenant_settings WHERE tenant_id = $1 AND id = 1 FOR UPDATE",
             )
-            .fetch_one(&mut **tx)
+            .bind(tenant_id)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(io)?;
+            let current = current.unwrap_or(365);
             Ok((i64::from(current) != i64::from(*expected_current)).then(|| {
                 format!("retention changed: now {current} days, request bound to {expected_current}")
             }))
         }
         GovernanceEffect::Tombstone { evidence_id, .. } => {
             let (exists, tombstoned): (bool, bool) = sqlx::query_as(
-                "SELECT EXISTS(SELECT 1 FROM decision_events WHERE evidence_id = $1), \
-                    EXISTS(SELECT 1 FROM evidence_tombstones WHERE evidence_id = $1)",
+                "SELECT EXISTS(SELECT 1 FROM decision_events WHERE tenant_id = $1 AND evidence_id = $2), \
+                    EXISTS(SELECT 1 FROM evidence_tombstones WHERE tenant_id = $1 AND evidence_id = $2)",
             )
+            .bind(tenant_id)
             .bind(evidence_id)
             .fetch_one(&mut **tx)
             .await
@@ -289,7 +318,7 @@ async fn check_effect(
             cutoff,
             evidence_ids,
         } => {
-            let current = retention_candidates(&mut **tx, *cutoff).await?;
+            let current = retention_candidates(&mut **tx, tenant_id, *cutoff).await?;
             let mut expected = evidence_ids.clone();
             expected.sort();
             Ok((current != expected).then(|| {
@@ -324,21 +353,31 @@ async fn apply_effect(
     applying: Applying<'_>,
 ) -> Result<(), ChangeStoreError> {
     let Applying {
-        proposer, approver, ..
+        tenant_id,
+        proposer,
+        approver,
+        ..
     } = applying;
     match effect {
         GovernanceEffect::None => {}
         GovernanceEffect::SetPointers(pointers) => {
-            upsert_pointers(&mut **tx, pointers).await.map_err(io)?;
+            upsert_pointers(&mut **tx, tenant_id, pointers)
+                .await
+                .map_err(io)?;
         }
         GovernanceEffect::SetModelState(state) => {
-            upsert_model_state(&mut **tx, state).await.map_err(io)?;
+            upsert_model_state(&mut **tx, tenant_id, state)
+                .await
+                .map_err(io)?;
         }
         GovernanceEffect::SetRetentionDays { days, .. } => {
             sqlx::query(
-                "UPDATE tenant_settings SET evidence_retention_days = $1, updated_at = NOW(), \
-                    updated_by = $2, approved_by = $3 WHERE id = 1",
+                "INSERT INTO tenant_settings (tenant_id, id, evidence_retention_days, updated_at, updated_by, approved_by) \
+                 VALUES ($1, 1, $2, NOW(), $3, $4) ON CONFLICT (tenant_id, id) DO UPDATE \
+                 SET evidence_retention_days = EXCLUDED.evidence_retention_days, updated_at = NOW(), \
+                     updated_by = EXCLUDED.updated_by, approved_by = EXCLUDED.approved_by",
             )
+            .bind(tenant_id)
             .bind(i32::try_from(*days).unwrap_or(i32::MAX))
             .bind(proposer)
             .bind(approver)
@@ -352,6 +391,7 @@ async fn apply_effect(
         } => {
             insert_tombstones(
                 tx,
+                tenant_id,
                 std::slice::from_ref(evidence_id),
                 reason.as_str(),
                 proposer,
@@ -360,7 +400,7 @@ async fn apply_effect(
             .await?;
         }
         GovernanceEffect::TombstoneSet { evidence_ids, .. } => {
-            insert_tombstones(tx, evidence_ids, "retention", proposer, approver).await?;
+            insert_tombstones(tx, tenant_id, evidence_ids, "retention", proposer, approver).await?;
         }
         GovernanceEffect::GrantRole {
             binding_id,
@@ -393,15 +433,17 @@ async fn apply_effect(
 
 async fn insert_tombstones(
     tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
     evidence_ids: &[String],
     reason: &str,
     proposer: &str,
     approver: &str,
 ) -> Result<(), ChangeStoreError> {
     sqlx::query(
-        "INSERT INTO evidence_tombstones (evidence_id, reason, actor_principal, approver_principal) \
-        SELECT id, $2, $3, $4 FROM UNNEST($1::TEXT[]) AS id",
+        "INSERT INTO evidence_tombstones (tenant_id, evidence_id, reason, actor_principal, approver_principal) \
+        SELECT $1, id, $3, $4, $5 FROM UNNEST($2::TEXT[]) AS id",
     )
+    .bind(tenant_id)
     .bind(evidence_ids)
     .bind(reason)
     .bind(proposer)
@@ -415,14 +457,16 @@ async fn insert_tombstones(
 /// Untombstoned evidence evaluated before `cutoff`, sorted by id.
 pub(crate) async fn retention_candidates<'e>(
     executor: impl sqlx::PgExecutor<'e>,
+    tenant_id: &str,
     cutoff: DateTime<Utc>,
 ) -> Result<Vec<String>, ChangeStoreError> {
     sqlx::query_scalar(
         "SELECT de.evidence_id FROM decision_events de \
-        WHERE de.evaluated_at < $1 \
-          AND NOT EXISTS (SELECT 1 FROM evidence_tombstones t WHERE t.evidence_id = de.evidence_id) \
+        WHERE de.tenant_id = $1 AND de.evaluated_at < $2 \
+          AND NOT EXISTS (SELECT 1 FROM evidence_tombstones t WHERE t.tenant_id = de.tenant_id AND t.evidence_id = de.evidence_id) \
         ORDER BY de.evidence_id",
     )
+    .bind(tenant_id)
     .bind(cutoff)
     .fetch_all(executor)
     .await

@@ -94,6 +94,55 @@ async fn evidence_appends_form_a_chain_and_replay_idempotently() {
     assert_linear_chain(&pool, 2).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn evidence_and_retention_are_scoped_to_tenant() {
+    let Some(pool) = pool().await else { return };
+    let mut tenant_a = pool.evidence_store_for_tenant("retention-a");
+    let mut tenant_b = pool.evidence_store_for_tenant("retention-b");
+    let a = tenant_a
+        .append(event("shared-correlation", "digest-a", 0))
+        .unwrap();
+    let b = tenant_b
+        .append(event("shared-correlation", "digest-b", 0))
+        .unwrap();
+    assert_eq!(a.prev_hash, "0".repeat(64));
+    assert_eq!(b.prev_hash, "0".repeat(64));
+    assert!(tenant_a.event(&b.evidence_id).await.unwrap().is_none());
+    assert!(tenant_b.event(&a.evidence_id).await.unwrap().is_none());
+
+    let retention_a = pool.retention_store_for_tenant("retention-a");
+    let retention_b = pool.retention_store_for_tenant("retention-b");
+    retention_a.set_settings(30, "a", "b").await.unwrap();
+    assert_eq!(
+        retention_a
+            .get_settings()
+            .await
+            .unwrap()
+            .evidence_retention_days,
+        30
+    );
+    assert_eq!(
+        retention_b
+            .get_settings()
+            .await
+            .unwrap()
+            .evidence_retention_days,
+        365
+    );
+
+    retention_a
+        .tombstone(&a.evidence_id, TombstoneReason::DpdpErasure, "a", "b")
+        .await
+        .unwrap();
+    assert!(retention_a.is_tombstoned(&a.evidence_id).await.unwrap());
+    assert!(!retention_b.is_tombstoned(&a.evidence_id).await.unwrap());
+    assert!(retention_b
+        .candidates(Utc::now())
+        .await
+        .unwrap()
+        .contains(&b.evidence_id));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_appends_stay_linear() {
     let Some(pool) = pool().await else { return };
@@ -124,6 +173,48 @@ async fn concurrent_retries_of_one_request_return_the_same_decision() {
     }
     assert_eq!(ids.len(), 1);
     assert_linear_chain(&pool, 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn admin_audit_reads_are_scoped_to_the_requested_tenant() {
+    let Some(pool) = pool().await else { return };
+    let admin = pool.admin_store();
+    for tenant_id in ["audit-tenant-a", "audit-tenant-b"] {
+        let entry = admin
+            .append_audit(AuditInsert {
+                tenant_id: tenant_id.into(),
+                acting_as_superadmin: false,
+                action: "tenant_scope_probe".into(),
+                resource_type: "test".into(),
+                resource_id: "shared-resource".into(),
+                actor_principal: "actor".into(),
+                approver_principal: "approver".into(),
+                payload: serde_json::json!({}),
+            })
+            .await
+            .expect("append audit row");
+        assert_eq!(entry.tenant_id, tenant_id);
+    }
+
+    for tenant_id in ["audit-tenant-a", "audit-tenant-b"] {
+        let rows = admin
+            .list_audit(tenant_id, 10)
+            .await
+            .expect("scoped audit list");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].tenant_id, tenant_id);
+        let last = admin
+            .last_audit(tenant_id, "tenant_scope_probe", "shared-resource")
+            .await
+            .expect("scoped last audit")
+            .expect("tenant's audit row");
+        assert_eq!(last.tenant_id, tenant_id);
+    }
+    assert!(admin
+        .list_audit("audit-tenant-other", 10)
+        .await
+        .expect("unrelated tenant list")
+        .is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -172,6 +263,7 @@ async fn runtime_pointers_and_audit_round_trip() {
     for action in ["first", "second", "third"] {
         admin
             .append_audit(AuditInsert {
+                tenant_id: "default".into(),
                 acting_as_superadmin: false,
                 action: action.into(),
                 resource_type: "policy_pack".into(),
@@ -183,9 +275,47 @@ async fn runtime_pointers_and_audit_round_trip() {
             .await
             .unwrap();
     }
-    let listed = admin.list_audit(2).await.unwrap();
+    let listed = admin.list_audit("default", 2).await.unwrap();
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[0].payload["n"], "third");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runtime_pointers_are_scoped_to_tenant() {
+    let Some(pool) = pool().await else { return };
+    let pointer = |pack_path: &str| RuntimePointers {
+        pack_path: pack_path.into(),
+        model_path: "models/model.yaml".into(),
+        previous_pack_path: None,
+        pack_sha256: None,
+        previous_pack_sha256: None,
+        model_sha256: None,
+        updated_at: Utc::now(),
+        updated_by: "operator".into(),
+        approved_by: "approver".into(),
+        version: 0,
+    };
+    let tenant_a = pool.admin_store_for_tenant("runtime-a");
+    let tenant_b = pool.admin_store_for_tenant("runtime-b");
+    tenant_a
+        .set_runtime_pointers(pointer("packs/a.yaml"))
+        .await
+        .unwrap();
+    tenant_b
+        .set_runtime_pointers(pointer("packs/b.yaml"))
+        .await
+        .unwrap();
+    let a = tenant_a.get_runtime_pointers().await.unwrap().unwrap();
+    let b = tenant_b.get_runtime_pointers().await.unwrap().unwrap();
+    assert_eq!(a.pack_path, "packs/a.yaml");
+    assert_eq!(b.pack_path, "packs/b.yaml");
+    assert_eq!((a.version, b.version), (1, 1));
+    assert!(pool
+        .admin_store_for_tenant("runtime-c")
+        .get_runtime_pointers()
+        .await
+        .unwrap()
+        .is_none());
 }
 
 /// S3: an entry derived from stored state is written once per key; entries
@@ -195,6 +325,7 @@ async fn an_audit_entry_with_a_key_is_written_once() {
     let Some(pool) = pool().await else { return };
     let admin = pool.admin_store();
     let entry = |n: &str| AuditInsert {
+        tenant_id: "default".into(),
         acting_as_superadmin: false,
         action: "mandates_revoked_by_event".into(),
         resource_type: "loan".into(),
@@ -218,7 +349,7 @@ async fn an_audit_entry_with_a_key_is_written_once() {
     // Plain entries have no key and are never merged.
     admin.append_audit(entry("plain-1")).await.unwrap();
     admin.append_audit(entry("plain-2")).await.unwrap();
-    let listed = admin.list_audit(10).await.unwrap();
+    let listed = admin.list_audit("default", 10).await.unwrap();
     let ns: Vec<&str> = listed
         .iter()
         .filter_map(|e| e.payload["n"].as_str())
@@ -336,6 +467,7 @@ async fn batch_never_baselines_and_refuses_a_changed_model_file() {
     // Nothing governed yet: batch refuses and writes nothing.
     let err = govern_model(
         &admin,
+        "default",
         &path,
         yaml.clone(),
         &digest,
@@ -365,7 +497,7 @@ async fn batch_never_baselines_and_refuses_a_changed_model_file() {
     let api = ModelStartupRole::Api {
         bootstrap_model: false,
     };
-    govern_model(&admin, &path, yaml.clone(), &digest, api)
+    govern_model(&admin, "default", &path, yaml.clone(), &digest, api)
         .await
         .unwrap();
 
@@ -376,6 +508,7 @@ async fn batch_never_baselines_and_refuses_a_changed_model_file() {
         .unwrap();
     let governed = govern_model(
         &admin,
+        "default",
         &path,
         yaml.clone(),
         &digest,
@@ -389,6 +522,7 @@ async fn batch_never_baselines_and_refuses_a_changed_model_file() {
     // A changed file is refused; batch has no override.
     let err = govern_model(
         &admin,
+        "default",
         &path,
         yaml,
         "sha256:changed",

@@ -9,21 +9,30 @@ use crate::admin::{
 #[derive(Clone)]
 pub struct PostgresAdminStore {
     pool: PgPool,
+    tenant_id: String,
 }
 
 impl PostgresAdminStore {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self::new_for_tenant(pool, "default")
+    }
+
+    pub fn new_for_tenant(pool: PgPool, tenant_id: &str) -> Self {
+        Self {
+            pool,
+            tenant_id: tenant_id.into(),
+        }
     }
 
     pub async fn append_audit(&self, insert: AuditInsert) -> Result<AuditEntry, AdminStoreError> {
         let row = sqlx::query_as::<_, AuditRow>(
             "INSERT INTO admin_audit_log \
-                (action, resource_type, resource_id, actor_principal, approver_principal, payload, \
+                (tenant_id, action, resource_type, resource_id, actor_principal, approver_principal, payload, \
                  acting_as_superadmin) \
-            VALUES ($1, $2, $3, $4, $5, $6, $7) \
-            RETURNING id, action, resource_type, resource_id, actor_principal, approver_principal, payload, created_at, acting_as_superadmin",
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+            RETURNING id, tenant_id, action, resource_type, resource_id, actor_principal, approver_principal, payload, created_at, acting_as_superadmin",
         )
+        .bind(&insert.tenant_id)
         .bind(&insert.action)
         .bind(&insert.resource_type)
         .bind(&insert.resource_id)
@@ -47,11 +56,12 @@ impl PostgresAdminStore {
     ) -> Result<bool, AdminStoreError> {
         let result = sqlx::query(
             "INSERT INTO admin_audit_log \
-                (action, resource_type, resource_id, actor_principal, approver_principal, \
+                (tenant_id, action, resource_type, resource_id, actor_principal, approver_principal, \
                  payload, idempotency_key, acting_as_superadmin) \
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
             ON CONFLICT (idempotency_key) DO NOTHING",
         )
+        .bind(&insert.tenant_id)
         .bind(&insert.action)
         .bind(&insert.resource_type)
         .bind(&insert.resource_id)
@@ -66,11 +76,16 @@ impl PostgresAdminStore {
         Ok(result.rows_affected() == 1)
     }
 
-    pub async fn list_audit(&self, limit: i64) -> Result<Vec<AuditEntry>, AdminStoreError> {
+    pub async fn list_audit(
+        &self,
+        tenant_id: &str,
+        limit: i64,
+    ) -> Result<Vec<AuditEntry>, AdminStoreError> {
         let rows = sqlx::query_as::<_, AuditRow>(
-            "SELECT id, action, resource_type, resource_id, actor_principal, approver_principal, payload, created_at, acting_as_superadmin \
-            FROM admin_audit_log ORDER BY created_at DESC LIMIT $1",
+            "SELECT id, tenant_id, action, resource_type, resource_id, actor_principal, approver_principal, payload, created_at, acting_as_superadmin \
+            FROM admin_audit_log WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT $2",
         )
+        .bind(tenant_id)
         .bind(limit)
         .fetch_all(&self.pool)
         .await
@@ -83,8 +98,9 @@ impl PostgresAdminStore {
         let row = sqlx::query_as::<_, PointerRow>(
             "SELECT pack_path, model_path, previous_pack_path, pack_sha256, previous_pack_sha256, \
             model_sha256, updated_at, updated_by, approved_by, version \
-            FROM runtime_pointers WHERE id = 1",
+            FROM runtime_pointers WHERE tenant_id = $1 AND id = 1",
         )
+        .bind(&self.tenant_id)
         .fetch_optional(&self.pool)
         .await
         .map_err(|err| AdminStoreError::Io(err.to_string()))?;
@@ -96,7 +112,7 @@ impl PostgresAdminStore {
         &self,
         pointers: RuntimePointers,
     ) -> Result<(), AdminStoreError> {
-        upsert_pointers(&self.pool, &pointers).await
+        upsert_pointers(&self.pool, &self.tenant_id, &pointers).await
     }
 
     /// Writes the pointer only if none exists (concurrent first starts);
@@ -106,12 +122,13 @@ impl PostgresAdminStore {
         pointers: &RuntimePointers,
     ) -> Result<bool, AdminStoreError> {
         let result = sqlx::query(
-            "INSERT INTO runtime_pointers (id, pack_path, model_path, previous_pack_path, \
+            "INSERT INTO runtime_pointers (tenant_id, id, pack_path, model_path, previous_pack_path, \
                 pack_sha256, previous_pack_sha256, model_sha256, updated_at, updated_by, \
                 approved_by, version) \
-            VALUES (1, $1, $2, NULL, $3, NULL, $4, $5, $6, $7, 1) \
-            ON CONFLICT (id) DO NOTHING",
+            VALUES ($1, 1, $2, $3, NULL, $4, NULL, $5, $6, $7, $8, 1) \
+            ON CONFLICT (tenant_id, id) DO NOTHING",
         )
+        .bind(&self.tenant_id)
         .bind(&pointers.pack_path)
         .bind(&pointers.model_path)
         .bind(&pointers.pack_sha256)
@@ -127,12 +144,14 @@ impl PostgresAdminStore {
 
     pub async fn get_model_state(
         &self,
+        tenant_id: &str,
         model_id: &str,
     ) -> Result<Option<ModelState>, AdminStoreError> {
         let row = sqlx::query_as::<_, ModelStateRow>(
             "SELECT model_id, status, governance_mode, updated_at, updated_by, approved_by \
-            FROM model_state WHERE tenant_id = 'default' AND model_id = $1",
+            FROM model_state WHERE tenant_id = $1 AND model_id = $2",
         )
+        .bind(tenant_id)
         .bind(model_id)
         .fetch_optional(&self.pool)
         .await
@@ -140,11 +159,15 @@ impl PostgresAdminStore {
         row.map(ModelStateRow::into_state).transpose()
     }
 
-    pub async fn list_model_states(&self) -> Result<Vec<ModelState>, AdminStoreError> {
+    pub async fn list_model_states(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<ModelState>, AdminStoreError> {
         let rows = sqlx::query_as::<_, ModelStateRow>(
             "SELECT model_id, status, governance_mode, updated_at, updated_by, approved_by \
-            FROM model_state WHERE tenant_id = 'default' ORDER BY model_id",
+            FROM model_state WHERE tenant_id = $1 ORDER BY model_id",
         )
+        .bind(tenant_id)
         .fetch_all(&self.pool)
         .await
         .map_err(|err| AdminStoreError::Io(err.to_string()))?;
@@ -155,13 +178,15 @@ impl PostgresAdminStore {
     /// whether this call inserted it.
     pub async fn insert_model_state_if_absent(
         &self,
+        tenant_id: &str,
         state: &ModelState,
     ) -> Result<bool, AdminStoreError> {
         let result = sqlx::query(
-            "INSERT INTO model_state (model_id, status, governance_mode, updated_at, updated_by, \
-                approved_by) VALUES ($1, $2, $3, $4, $5, $6) \
+            "INSERT INTO model_state (tenant_id, model_id, status, governance_mode, updated_at, updated_by, \
+                approved_by) VALUES ($1, $2, $3, $4, $5, $6, $7) \
             ON CONFLICT (tenant_id, model_id) DO NOTHING",
         )
+        .bind(tenant_id)
         .bind(&state.model_id)
         .bind(status_str(state.status))
         .bind(mode_str(state.governance_mode))
@@ -176,14 +201,16 @@ impl PostgresAdminStore {
 
     pub async fn last_audit(
         &self,
+        tenant_id: &str,
         action: &str,
         resource_id: &str,
     ) -> Result<Option<AuditEntry>, AdminStoreError> {
         let row = sqlx::query_as::<_, AuditRow>(
-            "SELECT id, action, resource_type, resource_id, actor_principal, approver_principal, \
+            "SELECT id, tenant_id, action, resource_type, resource_id, actor_principal, approver_principal, \
                 payload, created_at, acting_as_superadmin \
-            FROM admin_audit_log WHERE action = $1 AND resource_id = $2 ORDER BY id DESC LIMIT 1",
+            FROM admin_audit_log WHERE tenant_id = $1 AND action = $2 AND resource_id = $3 ORDER BY id DESC LIMIT 1",
         )
+        .bind(tenant_id)
         .bind(action)
         .bind(resource_id)
         .fetch_optional(&self.pool)
@@ -196,15 +223,17 @@ impl PostgresAdminStore {
 /// Upserts a model's governed state (inside the approval transaction).
 pub(crate) async fn upsert_model_state<'e>(
     executor: impl sqlx::PgExecutor<'e>,
+    tenant_id: &str,
     state: &ModelState,
 ) -> Result<(), AdminStoreError> {
     sqlx::query(
-        "INSERT INTO model_state (model_id, status, governance_mode, updated_at, updated_by, \
-            approved_by) VALUES ($1, $2, $3, $4, $5, $6) \
+        "INSERT INTO model_state (tenant_id, model_id, status, governance_mode, updated_at, updated_by, \
+            approved_by) VALUES ($1, $2, $3, $4, $5, $6, $7) \
         ON CONFLICT (tenant_id, model_id) DO UPDATE SET status = EXCLUDED.status, \
             governance_mode = EXCLUDED.governance_mode, updated_at = EXCLUDED.updated_at, \
             updated_by = EXCLUDED.updated_by, approved_by = EXCLUDED.approved_by",
     )
+    .bind(tenant_id)
     .bind(&state.model_id)
     .bind(status_str(state.status))
     .bind(mode_str(state.governance_mode))
@@ -246,14 +275,15 @@ impl ModelStateRow {
 /// Writes the singleton pointer row and increments its version.
 pub(crate) async fn upsert_pointers<'e>(
     executor: impl sqlx::PgExecutor<'e>,
+    tenant_id: &str,
     pointers: &RuntimePointers,
 ) -> Result<(), AdminStoreError> {
     sqlx::query(
-        "INSERT INTO runtime_pointers (id, pack_path, model_path, previous_pack_path, \
+        "INSERT INTO runtime_pointers (tenant_id, id, pack_path, model_path, previous_pack_path, \
                 pack_sha256, previous_pack_sha256, updated_at, updated_by, approved_by, version, \
                 model_sha256) \
-            VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, 1, $9) \
-            ON CONFLICT (id) DO UPDATE SET \
+            VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10) \
+            ON CONFLICT (tenant_id, id) DO UPDATE SET \
                 pack_path = EXCLUDED.pack_path, \
                 model_path = EXCLUDED.model_path, \
                 previous_pack_path = EXCLUDED.previous_pack_path, \
@@ -265,6 +295,7 @@ pub(crate) async fn upsert_pointers<'e>(
                 model_sha256 = EXCLUDED.model_sha256, \
                 version = runtime_pointers.version + 1",
     )
+    .bind(tenant_id)
     .bind(&pointers.pack_path)
     .bind(&pointers.model_path)
     .bind(&pointers.previous_pack_path)
@@ -287,10 +318,11 @@ pub(crate) async fn insert_audit<'e>(
 ) -> Result<(), AdminStoreError> {
     sqlx::query(
         "INSERT INTO admin_audit_log \
-            (action, resource_type, resource_id, actor_principal, approver_principal, payload, \
+            (tenant_id, action, resource_type, resource_id, actor_principal, approver_principal, payload, \
              acting_as_superadmin) \
-        VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
+    .bind(&insert.tenant_id)
     .bind(&insert.action)
     .bind(&insert.resource_type)
     .bind(&insert.resource_id)
@@ -307,6 +339,7 @@ pub(crate) async fn insert_audit<'e>(
 #[derive(sqlx::FromRow)]
 struct AuditRow {
     id: i64,
+    tenant_id: String,
     action: String,
     resource_type: String,
     resource_id: String,
@@ -321,6 +354,7 @@ impl AuditRow {
     fn into_entry(self) -> AuditEntry {
         AuditEntry {
             id: self.id,
+            tenant_id: self.tenant_id,
             action: self.action,
             resource_type: self.resource_type,
             resource_id: self.resource_id,

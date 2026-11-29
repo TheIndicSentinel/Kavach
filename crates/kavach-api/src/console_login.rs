@@ -1080,6 +1080,7 @@ impl ConsoleLogin {
         let audited = state
             .admin()
             .append_audit(kavach_storage::AuditInsert {
+                tenant_id: state.tenant_id().into(),
                 acting_as_superadmin: false,
                 action: "console_login".into(),
                 resource_type: "console_session".into(),
@@ -1324,6 +1325,7 @@ impl ConsoleLogin {
         let audited = state
             .admin()
             .append_audit(kavach_storage::AuditInsert {
+                tenant_id: state.tenant_id().into(),
                 acting_as_superadmin: false,
                 action: "console_logout".into(),
                 resource_type: "console_session".into(),
@@ -2003,7 +2005,11 @@ mod tests {
             "sha256:{}",
             hex::encode(Sha256::digest(callback_state.as_bytes()))
         );
-        let persisted = store.get_live(&state_hash, now).await.unwrap().unwrap();
+        let persisted = store
+            .get_live("tenant-1", &state_hash, now)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(persisted.principal_key, principal_key);
         assert_eq!(persisted.action_hash, action_hash);
         assert!(!challenge

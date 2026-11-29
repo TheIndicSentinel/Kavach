@@ -127,23 +127,25 @@ impl kavach_ports::StepUpChallengeStore for StepUpChallengeBackend {
 
     async fn get_live(
         &self,
+        tenant_id: &str,
         state_hash: &str,
         now: chrono::DateTime<Utc>,
     ) -> Result<Option<kavach_ports::StepUpChallengeState>, kavach_ports::PortError> {
         match self {
-            Self::Memory(store) => store.get_live(state_hash, now).await,
-            Self::Postgres(store) => store.get_live(state_hash, now).await,
+            Self::Memory(store) => store.get_live(tenant_id, state_hash, now).await,
+            Self::Postgres(store) => store.get_live(tenant_id, state_hash, now).await,
         }
     }
 
     async fn consume(
         &self,
+        tenant_id: &str,
         state_hash: &str,
         now: chrono::DateTime<Utc>,
     ) -> Result<Option<kavach_ports::StepUpChallengeState>, kavach_ports::PortError> {
         match self {
-            Self::Memory(store) => store.consume(state_hash, now).await,
-            Self::Postgres(store) => store.consume(state_hash, now).await,
+            Self::Memory(store) => store.consume(tenant_id, state_hash, now).await,
+            Self::Postgres(store) => store.consume(tenant_id, state_hash, now).await,
         }
     }
 
@@ -561,7 +563,7 @@ impl AppState {
         }
         let governed = self
             .admin
-            .get_model_state(&model.model_id)
+            .get_model_state(self.tenant_id(), &model.model_id)
             .await
             .map_err(|_| ApiError::Unavailable("governed model state is unavailable".into()))?
             .ok_or_else(|| {
@@ -654,7 +656,7 @@ impl AppState {
 
     pub async fn model_states(&self) -> Result<Vec<kavach_storage::ModelState>, ApiError> {
         self.admin
-            .list_model_states()
+            .list_model_states(self.tenant_id())
             .await
             .map_err(|e| ApiError::Internal(format!("model states: {e}")))
     }
@@ -777,6 +779,7 @@ impl AppState {
         };
         self.admin
             .append_audit(AuditInsert {
+                tenant_id: self.tenant_id.clone(),
                 acting_as_superadmin: false,
                 action: format!("{operation}_refused"),
                 resource_type: "policy_pack".into(),
@@ -809,6 +812,7 @@ impl AppState {
             // so the fail-open reload is visible to governance reviewers.
             self.admin
                 .append_audit(AuditInsert {
+                    tenant_id: self.tenant_id.clone(),
                     acting_as_superadmin: false,
                     action: format!("{operation}_unpinned"),
                     resource_type: "policy_pack".into(),
@@ -829,6 +833,7 @@ impl AppState {
         };
         self.admin
             .append_audit(AuditInsert {
+                tenant_id: self.tenant_id.clone(),
                 acting_as_superadmin: false,
                 action: format!("{operation}_refused"),
                 resource_type: "policy_pack".into(),
@@ -1005,10 +1010,10 @@ async fn storage_backends(config: &ApiConfig) -> Result<Backends, ApiError> {
             let roles = std::sync::Arc::new(kavach_storage::MemoryRoleStore::default());
             (
                 EvidenceBackend::Memory(MemoryChain::new()),
-                IncidentBackend::memory(),
-                BatchJobBackend::memory(),
-                AdminBackend::Memory(admin.clone()),
-                RetentionBackend::Memory(retention.clone()),
+                IncidentBackend::memory_for_tenant(&config.roles.tenant_id),
+                BatchJobBackend::memory_for_tenant(&config.roles.tenant_id),
+                AdminBackend::Memory(admin.clone(), config.roles.tenant_id.clone()),
+                RetentionBackend::Memory(retention.clone(), config.roles.tenant_id.clone()),
                 ChangeRequestBackend::Memory(std::sync::Arc::new(MemoryChangeStore::new(
                     admin.clone(),
                     retention,
@@ -1028,11 +1033,13 @@ async fn storage_backends(config: &ApiConfig) -> Result<Backends, ApiError> {
             .await
             .map_err(|e| ApiError::Internal(format!("postgres storage: {e}")))?;
             (
-                EvidenceBackend::Postgres(pool.evidence_store()),
-                IncidentBackend::Postgres(pool.incident_store()),
-                BatchJobBackend::Postgres(pool.batch_job_store()),
-                AdminBackend::Postgres(pool.admin_store()),
-                RetentionBackend::Postgres(pool.retention_store()),
+                EvidenceBackend::Postgres(pool.evidence_store_for_tenant(&config.roles.tenant_id)),
+                IncidentBackend::Postgres(pool.incident_store_for_tenant(&config.roles.tenant_id)),
+                BatchJobBackend::Postgres(pool.batch_job_store_for_tenant(&config.roles.tenant_id)),
+                AdminBackend::Postgres(pool.admin_store_for_tenant(&config.roles.tenant_id)),
+                RetentionBackend::Postgres(
+                    pool.retention_store_for_tenant(&config.roles.tenant_id),
+                ),
                 ChangeRequestBackend::Postgres(pool.change_request_store()),
                 RoleBackend::Postgres(pool.role_store()),
                 Some(pool),
@@ -1110,20 +1117,24 @@ async fn startup_model(
             ));
         }
         admin
-            .insert_model_state_if_absent(kavach_storage::ModelState {
-                model_id: yaml.model_id.clone(),
-                status: yaml.status,
-                governance_mode: yaml.governance_mode,
-                updated_at: Utc::now(),
-                updated_by: STARTUP_PRINCIPAL.into(),
-                approved_by: STARTUP_PRINCIPAL.into(),
-            })
+            .insert_model_state_if_absent(
+                &config.roles.tenant_id,
+                kavach_storage::ModelState {
+                    model_id: yaml.model_id.clone(),
+                    status: yaml.status,
+                    governance_mode: yaml.governance_mode,
+                    updated_at: Utc::now(),
+                    updated_by: STARTUP_PRINCIPAL.into(),
+                    approved_by: STARTUP_PRINCIPAL.into(),
+                },
+            )
             .await
             .map_err(|e| ApiError::Internal(format!("model state: {e}")))?;
         return Ok(yaml);
     }
     let governed = kavach_storage::govern_model(
         admin,
+        &config.roles.tenant_id,
         config.model_path(),
         yaml,
         digest,
@@ -1162,8 +1173,14 @@ fn precheck_model(model: &ModelRecord) -> Result<(), ApiError> {
 
 const STARTUP_PRINCIPAL: &str = "system:startup";
 
-fn startup_audit(action: &str, resource_id: &str, payload: serde_json::Value) -> AuditInsert {
+fn startup_audit(
+    tenant_id: &str,
+    action: &str,
+    resource_id: &str,
+    payload: serde_json::Value,
+) -> AuditInsert {
     AuditInsert {
+        tenant_id: tenant_id.into(),
         acting_as_superadmin: false,
         action: action.into(),
         resource_type: "policy_pack".into(),
@@ -1202,6 +1219,7 @@ async fn enforce_startup_pointer(
         Ok(StartupPackCheck::Matches { pinned: true }) => Ok(()),
         Ok(StartupPackCheck::Matches { pinned: false }) => {
             audit(startup_audit(
+                &config.roles.tenant_id,
                 "startup_unpinned",
                 &path_str,
                 serde_json::json!({ "pack_path": path_str, "actual_sha256": digest }),
@@ -1235,6 +1253,7 @@ async fn enforce_startup_pointer(
                 return Ok(());
             }
             audit(startup_audit(
+                &config.roles.tenant_id,
                 "startup_baseline_recorded",
                 &path_str,
                 serde_json::json!({ "pack_path": path_str, "pack_sha256": digest }),
@@ -1244,6 +1263,7 @@ async fn enforce_startup_pointer(
         Err(err) if config.bootstrap_pack => {
             tracing::warn!("--bootstrap-pack override: {err}");
             audit(startup_audit(
+                &config.roles.tenant_id,
                 "startup_bootstrap_override",
                 &path_str,
                 serde_json::json!({
@@ -1547,15 +1567,21 @@ mod step_up_backend_tests {
         let store = app.step_up_challenges();
         store.insert(challenge.clone()).await.unwrap();
         assert_eq!(
-            store.get_live(&challenge.state_hash, now).await.unwrap(),
+            store
+                .get_live(&challenge.tenant_id, &challenge.state_hash, now)
+                .await
+                .unwrap(),
             Some(challenge.clone())
         );
         assert_eq!(
-            store.consume(&challenge.state_hash, now).await.unwrap(),
+            store
+                .consume(&challenge.tenant_id, &challenge.state_hash, now)
+                .await
+                .unwrap(),
             Some(challenge.clone())
         );
         assert!(store
-            .consume(&challenge.state_hash, now)
+            .consume(&challenge.tenant_id, &challenge.state_hash, now)
             .await
             .unwrap()
             .is_none());

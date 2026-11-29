@@ -66,6 +66,10 @@ enum Command {
         #[arg(long, value_enum, default_value = "memory")]
         evidence_store: EvidenceStoreArg,
 
+        /// Tenant served by this worker; must match the API's KAVACH_TENANT_ID.
+        #[arg(long, env = "KAVACH_TENANT_ID", default_value = "default")]
+        tenant_id: String,
+
         #[arg(long, env = "KAVACH_DATABASE_URL")]
         database_url: Option<String>,
 
@@ -125,6 +129,25 @@ async fn connect(
     })
 }
 
+/// Connects for one tenant and binds the run to its governed pack and model.
+/// Batch refuses an ungoverned database.
+async fn governed_postgres(
+    database_url: &str,
+    owner: Option<&str>,
+    tls: &kavach_storage::DatabaseTls,
+    tenant_id: &str,
+    config: BatchConfig,
+) -> Result<(StoragePool, BatchConfig), Box<dyn std::error::Error>> {
+    let pool = connect(database_url, owner, tls).await?;
+    check_governed_pack(&pool, tenant_id, &config.pack_path).await?;
+    let governed = governed_model(&pool, tenant_id, &config.model_path).await?;
+    let config = BatchConfig {
+        governed_model: Some(governed),
+        ..config
+    };
+    Ok((pool, config))
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
@@ -142,6 +165,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             decision_to,
             model,
             evidence_store,
+            tenant_id,
             database_url,
             migration_database_url,
             database_ca,
@@ -182,22 +206,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         "postgres evidence store requires --database-url or KAVACH_DATABASE_URL",
                     )?;
                     database_url_used = Some(database_url.clone());
-                    // (Batch refuses an ungoverned database.)
                     let owner = migration_database_url.as_deref();
-                    let pool = connect(&database_url, owner, &database_tls).await?;
-                    check_governed_pack(&pool, &config.pack_path).await?;
-                    let config = BatchConfig {
-                        governed_model: Some(governed_model(&pool, &config.model_path).await?),
-                        ..config
-                    };
-                    let mut job_store = pool.batch_job_store();
+                    let (pool, config) =
+                        governed_postgres(&database_url, owner, &database_tls, &tenant_id, config)
+                            .await?;
+                    let mut job_store = pool.batch_job_store_for_tenant(&tenant_id);
                     run_batch(
                         input_file,
                         &mut writer,
                         &config,
                         &context,
-                        EvidenceBackend::Postgres(pool.evidence_store()),
-                        IncidentBackend::Postgres(pool.incident_store()),
+                        EvidenceBackend::Postgres(pool.evidence_store_for_tenant(&tenant_id)),
+                        IncidentBackend::Postgres(pool.incident_store_for_tenant(&tenant_id)),
                         &mut job_store,
                     )?
                 }
@@ -294,10 +314,14 @@ fn write_fairness_report(
 /// records governance state, so any mismatch is refused (no bootstrap).
 async fn check_governed_pack(
     pool: &StoragePool,
+    tenant_id: &str,
     pack_path: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let digest = kavach_policy::pack_digest(&std::fs::read(pack_path)?);
-    let pointers = pool.admin_store().get_runtime_pointers().await?;
+    let pointers = pool
+        .admin_store_for_tenant(tenant_id)
+        .get_runtime_pointers()
+        .await?;
     kavach_storage::check_startup_pack(pointers.as_ref(), pack_path, Some(&digest))?;
     Ok(())
 }
@@ -306,12 +330,14 @@ async fn check_governed_pack(
 /// status and mode (ADR-010). Batch never records a baseline.
 async fn governed_model(
     pool: &StoragePool,
+    tenant_id: &str,
     model_path: &std::path::Path,
 ) -> Result<kavach_domain::ModelRecord, Box<dyn std::error::Error>> {
     let bytes = std::fs::read(model_path)?;
     let yaml: kavach_domain::ModelRecord = serde_yaml::from_slice(&bytes)?;
     let governed = kavach_storage::govern_model(
-        &kavach_storage::AdminBackend::Postgres(pool.admin_store()),
+        &kavach_storage::AdminBackend::Postgres(pool.admin_store_for_tenant(tenant_id)),
+        tenant_id,
         model_path,
         yaml,
         &kavach_policy::pack_digest(&bytes),
