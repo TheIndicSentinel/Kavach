@@ -514,6 +514,13 @@ impl AppState {
         self.require_hardening
     }
 
+    /// `X-Kavach-Principal` names the request principal
+    /// ([`crate::relaxations::principal_header_accepted`]).
+    pub fn principal_header_accepted(&self) -> bool {
+        self.relaxations
+            .contains(&crate::relaxations::Relaxation::PrincipalHeader)
+    }
+
     /// The relaxations this process runs with (empty in production).
     pub fn relaxations(&self) -> &std::collections::BTreeSet<crate::relaxations::Relaxation> {
         &self.relaxations

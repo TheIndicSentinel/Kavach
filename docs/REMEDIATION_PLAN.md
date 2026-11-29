@@ -301,6 +301,7 @@ P1.7 is out (D11). Band 1 items can run in parallel; P1.8 lands last in the band
 - **Tests:** startup matrix: (no flags, memory stores) → exit 78; with `--allow-relaxed` → starts; `--insecure-dev --listen 0.0.0.0:8080 --allow-relaxed` → exit 78; hardened production-shaped config → starts.
 - **Acceptance:** tests green; pilot compose starts hardened; `/v1/runtime` shows `require_hardening: true`.
 - **Effort:** S–M.
+- **Owner decisions 2026-11-30:** step 2 is narrowed: the loopback rule covers `PrincipalHeader` and `AccessControlNone` only (dev keys and the dev clock on a private network still need `--allow-relaxed`), and in the same change `--insecure-dev` stops accepting `X-Kavach-Principal` when OIDC or mTLS is configured. The pilot's kavach-api terminates TLS: `scripts/pilot-api-tls.sh` (openssl, as `pilot-db-tls.sh`), the compose files pass the certificate, the image healthcheck becomes `kavach-probe` (TLS, no new dependency), and the HA compose acceptance script uses https with the CA. "Pilot compose starts hardened" is shown by the HA compose acceptance job: the stack becomes healthy with no `--allow-relaxed`, and plain HTTP is refused.
 
 ### P1.2 Migration credential out of the long-running server (SEC-DBOWN)
 - **How:**
@@ -627,7 +628,7 @@ Status values: `todo`, `blocked (Dn)`, `in progress`, `PR #`, `done (commit)`. T
 | P0.3 | `/proxy` remove or gate (S8) | SEC-PROXY | 0 | new | S | done in S8 (#282, `b9a2453`): route removed, 404 + no-ungoverned-forward test first, SECOND_REVIEW row, CHANGELOG Breaking line |
 | P0.8 | Tenant in change requests (S6) | TEN-01 | 0 | new | S | done: fixed test-first in S6 (#279, `afc86c4`; memory + Postgres red→green, cross-tenant approve 404); audit rows also bind the tenant |
 | P0.9 | Docker context, healthcheck | SEC-CTX, OPS-HC | 0 | new | S | done 2026-11-24: #267 merged (`244feef`); context check runs in CI (isolation.yml) |
-| P1.1 | Hardening by default, loopback | CFG-01 | 1 | 1.1 | S–M | todo (D5 approved) |
+| P1.1 | Hardening by default, loopback | CFG-01 | 1 | 1.1 | S–M | in review (branch `fix/p1.1-secure-by-default`). Owner 2026-11-30: loopback rule narrowed to `principal_header` and `access_control_none` (any listener, whatever the flags); `--insecure-dev` no longer accepts the header with OIDC or mTLS configured; the pilot API terminates TLS (`scripts/pilot-api-tls.sh`, `kavach-probe` healthcheck, HA script over https) |
 | P1.2 | `migrate` one-shot | SEC-DBOWN | 1 | new | S–M | todo (band 3) |
 | P1.3 | DB timeouts, task limits | REL-03 | 1 | 1.2 | S–M | todo (band 2; step 4 band 3) |
 | P1.4 | Task supervision | REL-04 | 1 | new | S | in progress: lease parts done in S5 (#278, `3d019ab`: deadline fence, supervised lease task, `kavach_background_task_exits_total`, `KavachBackgroundTaskExited`); non-lease tasks todo (band 2) |

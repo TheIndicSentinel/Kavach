@@ -81,6 +81,8 @@ cargo run -q -p kavach-devkit --bin kavach-dev -- sor-event --bundle /tmp/kavach
 
 `dev-` keys run only with `--insecure-dev`; production startup and the offline verifier refuse them.
 
+**Starting `kavach-api` directly.** It starts hardened by default: any relaxation (`--insecure-dev`, a memory store, plain HTTP, a secret file others can read, and the rest in [BYPASS_INVENTORY.md](BYPASS_INVENTORY.md)) makes it refuse to start with exit 78 and a list of every failed condition. Add `--allow-relaxed` (`KAVACH_ALLOW_RELAXED`) for a development stack. Its listeners default to `127.0.0.1:8080` and `127.0.0.1:50051`. Two rules hold whatever the flags: the self-asserted `X-Kavach-Principal` header and `--access-control none` are refused on any listener that is not loopback, and `--insecure-dev` accepts the header only when no OIDC or mTLS principal source is configured. `kavach dev up` builds its stack in-process and is not affected.
+
 The `kavach` command line wraps this into a project (pre-alpha; the commands may change before v0.1):
 
 ```bash
@@ -255,7 +257,7 @@ Every command takes `--json` and prints one document (schema `kavach.cli/v1`). E
 
 `docs/INSTALL.md` lists every flag. Two things matter for local runs:
 
-- **macOS has no Linux kernel clock status**, so the agent surfaces cannot prove synced time. Use `--insecure-dev` locally; it declares the system clock synced, allows in-memory stores and an unsigned tool registry, and prints a warning. Never use it in production.
+- **macOS has no Linux kernel clock status**, so the agent surfaces cannot prove synced time. Use `--insecure-dev --allow-relaxed` locally; it declares the system clock synced, allows in-memory stores and an unsigned tool registry, and prints a warning. Never use it in production.
 - The agent surfaces need keys and fixtures (mandate, evidence and credential keys; a signed tool registry; providers; references). `kavach init` will generate them; until then, follow the agent-surfaces section of `docs/INSTALL.md` and use `kavach-keys` and `kavach-mock-provider keygen`.
 
 ### The API contract: `docs/openapi.yaml`

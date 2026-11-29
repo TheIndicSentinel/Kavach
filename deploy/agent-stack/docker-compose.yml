@@ -1,5 +1,5 @@
 # H5b-2 network isolation stack — a DEVELOPMENT stack (dev- keys, so
-# kavach-api runs with --insecure-dev) that proves the boundary on a real
+# kavach-api runs with --insecure-dev --allow-relaxed) that proves the boundary on a real
 # deployment: an agent container can reach only the gateway's agent
 # listener. Not a production template.
 #
@@ -136,6 +136,7 @@ services:
       - ./bundle/kavach:/etc/kavach:ro
     command:
       - --insecure-dev
+      - --allow-relaxed
       # The agent path only: the stack this job proves is what a hosted
       # build runs, with none of the credit track served.
       - --agent-only

@@ -74,6 +74,7 @@ mkdir -p deploy/pilot-config
 # deploy/pilot-config/entities.json  — Cedar users/groups (start from
 #                                      crates/kavach-auth/policies/entities.example.json)
 scripts/pilot-db-tls.sh                   # Postgres TLS (or use your bank's PKI, below)
+scripts/pilot-api-tls.sh                  # API TLS: deploy/pilot-api-tls/ (or your PKI, below)
 docker compose -f deploy/docker-compose.pilot.yml up --build -d
 # First start creates the credit checkpoint signing key in the volume
 # kavach-pilot-checkpoint-keys (service checkpoint-key-init) and prints its key
@@ -84,17 +85,20 @@ docker compose -f deploy/docker-compose.pilot.yml up --build -d
 docker compose -f deploy/docker-compose.pilot.yml run --rm --entrypoint kavach-keys \
   checkpoint-key-init public-key --dir /var/lib/kavach/checkpoint-keys --kid kavach-checkpoint-1
 
-# Health (Cedar + OIDC in the pilot stack)
-curl -s -H "Authorization: Bearer ${PILOT_TOKEN}" http://localhost:8080/health
+# Health (Cedar + OIDC in the pilot stack; the API serves TLS only)
+curl -s --cacert deploy/pilot-api-tls/ca.pem \
+  -H "Authorization: Bearer ${PILOT_TOKEN}" https://localhost:8080/health
 
-# Console
-open http://localhost:8080/
+# Console (trust deploy/pilot-api-tls/ca.pem in the browser, or use your PKI)
+open https://localhost:8080/
 
 # One-shot batch shadow
 docker compose -f deploy/docker-compose.pilot.yml --profile batch run --rm batch-shadow
 ```
 
 **Database TLS.** The stack's Postgres serves TLS only and refuses plaintext; Kavach connects with `sslmode=verify-full` and the CA in `deploy/pilot-db-tls/ca.pem`. `scripts/pilot-db-tls.sh` creates a private CA, a certificate for the name `postgres` and its key, and deletes the CA key once the certificate is signed. With your bank's PKI instead, put `server.crt` (naming `postgres`), `server.key` and your CA certificate as `ca.pem` in `deploy/pilot-db-tls/`. Only the Postgres container receives the key.
+
+**API TLS.** `kavach-api` starts hardened: it refuses to start (exit 78, listing every failed condition) while any relaxation is on or its listeners are plain HTTP, so the stack serves TLS on the HTTP and gRPC listeners. `scripts/pilot-api-tls.sh` creates a private CA (`ca.pem`, for clients) and a certificate and key naming `localhost`, `127.0.0.1`, `kavach-api` and `kavach-api-standby`; pass the name your clients use as extra arguments (`scripts/pilot-api-tls.sh deploy/pilot-api-tls DNS:kavach.bank.internal`). The CA key is deleted once the certificate is signed. With your bank's PKI instead, put `tls.crt`, `tls.key` (owner-only) and your CA certificate as `ca.pem` in `deploy/pilot-api-tls/`. The one-shot `api-tls-init` service copies them into a volume owned by the image's user; to rotate, replace the files and restart the stack. The image's healthcheck (`kavach-probe`) verifies the certificate with the same `ca.pem`. The phase scripts reach the stack with `PILOT_API_URL=https://localhost:8080 CURL_CA_BUNDLE=deploy/pilot-api-tls/ca.pem`.
 
 ## Quick start (source build, no Docker)
 
@@ -104,7 +108,9 @@ docker compose -f deploy/docker-compose.pilot.yml --profile batch run --rm batch
 # Postgres-backed API (separate terminal) — then re-run with API check:
 # export PILOT_API_URL=http://localhost:8080 PILOT_PRINCIPAL=admin-1
 # ./scripts/pilot-phase1.sh
-# Local development: example principals via the header, which needs --insecure-dev.
+# Local development: example principals via the header, which needs --insecure-dev,
+# no OIDC or mTLS principal source, a loopback listener (the default), and
+# --allow-relaxed (kavach-api refuses every relaxation without it).
 # Pilots use --oidc-issuer/--oidc-audience/--oidc-jwks-file instead (INSTALL.md).
 export KAVACH_DATABASE_URL=postgres://kavach:change-me@localhost:5432/kavach
 cargo run -p kavach-api -- \
@@ -114,7 +120,7 @@ cargo run -p kavach-api -- \
   --access-control cedar \
   --cedar-policy crates/kavach-auth/policies/kavach.cedar \
   --cedar-entities crates/kavach-auth/policies/entities.example.json \
-  --insecure-dev
+  --insecure-dev --allow-relaxed
 ```
 
 ## Deliverables checklist

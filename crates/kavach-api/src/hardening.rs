@@ -1,10 +1,15 @@
-//! `--require-hardening`: refuse to start unless the process runs with every
-//! guarantee on.
+//! Hardening: refuse to start unless the process runs with every guarantee
+//! on. This is the default (P1.1); `--allow-relaxed` (development only)
+//! turns it off.
 //!
-//! The flag changes no behaviour of its own. It turns what is a warning, an
+//! Hardening changes no behaviour of its own. It turns what is a warning, an
 //! allowance or a request-time refusal into a startup refusal, and it
-//! reports every condition that fails at once, not the first. Without the
-//! flag nothing here runs.
+//! reports every condition that fails at once, not the first.
+//!
+//! One rule holds whatever the flags, `--allow-relaxed` included
+//! ([`loopback_violations`]): the unauthenticated request paths (the
+//! `X-Kavach-Principal` header and `--access-control none`) are refused on
+//! any listener that is not loopback.
 //!
 //! The conditions (`docs/BYPASS_INVENTORY.md`, section 1):
 //! - no relaxation is on: the fixed list in [`crate::relaxations`], which
@@ -24,6 +29,7 @@
 //! never a path, userinfo, query, key or secret.
 
 use std::fmt::Write as _;
+use std::net::SocketAddr;
 use std::path::Path;
 
 use reqwest::Url;
@@ -51,6 +57,12 @@ pub enum Violation {
     SecretFileUnreadable { flag: &'static str },
     /// The platform cannot report a file's mode.
     SecretFileUnverifiable { flag: &'static str },
+    /// An unauthenticated request path is on and `listener` is not loopback.
+    /// `--allow-relaxed` does not lift this.
+    NotLoopback {
+        relaxation: Relaxation,
+        listener: SocketAddr,
+    },
 }
 
 impl Violation {
@@ -66,6 +78,7 @@ impl Violation {
             Self::SecretFileMode { .. } => "secret_file_mode",
             Self::SecretFileUnreadable { .. } => "secret_file_unreadable",
             Self::SecretFileUnverifiable { .. } => "secret_file_unverifiable",
+            Self::NotLoopback { .. } => "loopback",
         }
     }
 
@@ -99,6 +112,14 @@ impl Violation {
             Self::SecretFileUnverifiable { flag } => {
                 format!("the {flag} file's mode cannot be verified on this platform")
             }
+            Self::NotLoopback {
+                relaxation,
+                listener,
+            } => format!(
+                "the relaxation `{}` accepts requests without a verified principal, and the \
+                 listener {listener} is not loopback; bind every listener to 127.0.0.1 or ::1",
+                relaxation.as_str()
+            ),
         }
     }
 }
@@ -206,6 +227,32 @@ pub fn violations(config: &ApiConfig, built: &[Relaxation]) -> Vec<Violation> {
     out
 }
 
+/// The relaxations that accept a request without a verified principal.
+const UNAUTHENTICATED: [Relaxation; 2] =
+    [Relaxation::PrincipalHeader, Relaxation::AccessControlNone];
+
+/// The loopback rule (P1.1): each unauthenticated request path that is on,
+/// paired with each bound listener that is not loopback. It applies whatever
+/// the flags, `--allow-relaxed` included. `listeners` is every listener the
+/// process binds.
+#[must_use]
+pub fn loopback_violations(config: &ApiConfig, listeners: &[SocketAddr]) -> Vec<Violation> {
+    let on = relaxations::of_config(config);
+    UNAUTHENTICATED
+        .into_iter()
+        .filter(|relaxation| on.contains(relaxation))
+        .flat_map(|relaxation| {
+            listeners
+                .iter()
+                .filter(|listener| !listener.ip().is_loopback())
+                .map(move |&listener| Violation::NotLoopback {
+                    relaxation,
+                    listener,
+                })
+        })
+        .collect()
+}
+
 /// The console client secret file (ADR-018) is readable by its owner only.
 #[must_use]
 pub fn console_login_violations(
@@ -248,14 +295,24 @@ fn provider_violation(audience: String, endpoint: &str) -> Option<Violation> {
 #[must_use]
 pub fn refusal(program: &str, violations: &[Violation]) -> String {
     let mut text = format!(
-        "{program}: --require-hardening refused to start. {} condition{} failed:\n",
+        "{program}: refused to start. {} condition{} failed:\n",
         violations.len(),
         if violations.len() == 1 { "" } else { "s" }
     );
     for v in violations {
         let _ = writeln!(text, "  - {}: {}", v.name(), v.message());
     }
-    text.push_str("Fix these, or start without --require-hardening (development only).");
+    if violations
+        .iter()
+        .any(|v| matches!(v, Violation::NotLoopback { .. }))
+    {
+        text.push_str(
+            "Fix these. --allow-relaxed does not lift the loopback rule: a request path \
+             without a verified principal never listens beyond loopback.",
+        );
+    } else {
+        text.push_str("Fix these, or start with --allow-relaxed (development only).");
+    }
     text
 }
 

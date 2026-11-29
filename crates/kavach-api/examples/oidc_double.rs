@@ -256,7 +256,7 @@ async fn main() {
     println!(
         "OIDC test double at {url}, signing in {sub} (groups: {groups}).\n\
          Start kavach-api with:\n  \
-         --insecure-dev --oidc-issuer {url} --oidc-audience {audience} \
+         --insecure-dev --allow-relaxed --oidc-issuer {url} --oidc-audience {audience} \
          --oidc-jwks-file {jwks} --console-client-id {client} \
          --console-client-secret-file {secret} \
          --console-redirect-uri http://127.0.0.1:<port>/auth/callback{others}",

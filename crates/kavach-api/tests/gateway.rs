@@ -1613,7 +1613,8 @@ async fn unknown_outcomes_show_in_the_metrics_by_state_age_and_source() {
 
 /// The agent surfaces add their own relaxations to the list, and each is a
 /// series: this fixture runs on memory stores with a test clock under
-/// `--insecure-dev`, and says exactly that.
+/// `--insecure-dev`, and says exactly that. It configures operator OIDC, so
+/// `--insecure-dev` does not accept the principal header (P1.1).
 #[tokio::test]
 async fn the_agent_surfaces_report_the_relaxations_they_run_with() {
     use kavach_api::relaxations::Relaxation::{
@@ -1621,9 +1622,10 @@ async fn the_agent_surfaces_report_the_relaxations_they_run_with() {
     };
     let gw = gateway(Some(NUMBER), true).await;
     let on = gw.state.relaxations();
-    for expected in [InsecureDev, PrincipalHeader, MemoryAgentStores, TestClock] {
+    for expected in [InsecureDev, MemoryAgentStores, TestClock] {
         assert!(on.contains(&expected), "{expected:?} missing from {on:?}");
     }
+    assert!(!on.contains(&PrincipalHeader), "{on:?}");
     let metrics = gw.state.metrics().gather_text().unwrap();
     assert_eq!(
         series(

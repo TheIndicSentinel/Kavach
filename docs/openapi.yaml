@@ -1886,8 +1886,8 @@ components:
         require_hardening:
           type: boolean
           description: >-
-            The process was started with `--require-hardening`: it refused to start unless every
-            guarantee was on, and `POST /v1/dev/clock` is not mounted.
+            The process started hardened (the default; `false` only with `--allow-relaxed`): it
+            refused to start unless every guarantee was on, and `POST /v1/dev/clock` is not mounted.
         agent_only:
           type: boolean
           description: >-

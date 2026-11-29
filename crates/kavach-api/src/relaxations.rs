@@ -82,6 +82,15 @@ impl Relaxation {
     }
 }
 
+/// The self-asserted `X-Kavach-Principal` header names the principal: only
+/// under `--insecure-dev`, and only when neither OIDC nor a client
+/// certificate does (P1.1). Off loopback it is refused at startup
+/// ([`crate::hardening::loopback_violations`]).
+#[must_use]
+pub fn principal_header_accepted(config: &ApiConfig) -> bool {
+    config.insecure_dev && config.oidc.is_none() && config.mtls_principal_san.is_none()
+}
+
 /// What `config` alone puts in a relaxed state. The agent surfaces add what
 /// only they know (a development key among the mandate or issuer keys, a
 /// test-double broker) in [`crate::dataplane::Dataplane::relaxations`].
@@ -90,6 +99,8 @@ pub fn of_config(config: &ApiConfig) -> BTreeSet<Relaxation> {
     let mut on = BTreeSet::new();
     if config.insecure_dev {
         on.insert(Relaxation::InsecureDev);
+    }
+    if principal_header_accepted(config) {
         on.insert(Relaxation::PrincipalHeader);
     }
     if matches!(config.access_control, AccessControlKind::None) {

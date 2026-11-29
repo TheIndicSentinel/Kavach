@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Partner pilot Phase 2 — governance API review and maker-checker smoke.
+# Against the pilot compose stack (TLS): PILOT_API_URL=https://localhost:8080
+# and CURL_CA_BUNDLE=deploy/pilot-api-tls/ca.pem (curl reads it).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

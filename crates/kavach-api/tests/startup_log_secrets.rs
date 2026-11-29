@@ -32,6 +32,7 @@ fn base_args() -> Vec<String> {
     let root = root();
     [
         "--insecure-dev",
+        "--allow-relaxed",
         "--access-control",
         "none",
         "--pack",

@@ -568,10 +568,13 @@ struct Cli {
     #[arg(long, env = "KAVACH_LOG_FORMAT", default_value = "text")]
     log_format: kavach_telemetry::LogFormat,
 
-    #[arg(long, default_value = "0.0.0.0:8080")]
+    /// HTTP listener. Loopback by default; a deployment sets `0.0.0.0:8080`
+    /// (or one interface) explicitly.
+    #[arg(long, default_value = "127.0.0.1:8080")]
     listen: SocketAddr,
 
-    #[arg(long, default_value = "0.0.0.0:50051")]
+    /// gRPC listener. Loopback by default, like `--listen`.
+    #[arg(long, default_value = "127.0.0.1:50051")]
     grpc_listen: SocketAddr,
 
     #[arg(long, env = "KAVACH_PACK_PATH")]
@@ -658,11 +661,23 @@ struct Cli {
     #[arg(long, env = "KAVACH_INSECURE_DEV")]
     insecure_dev: bool,
 
-    /// Refuse to start unless every guarantee is on: no relaxation, TLS,
-    /// HTTPS providers, owner-only secret files, no development routes
-    /// (docs/BYPASS_INVENTORY.md). Every failing condition is reported.
-    #[arg(long, env = "KAVACH_REQUIRE_HARDENING")]
+    /// The default: refuse to start unless every guarantee is on (no
+    /// relaxation, TLS, HTTPS providers, owner-only secret files, no
+    /// development routes; docs/BYPASS_INVENTORY.md). Every failing condition
+    /// is reported. Accepted for compatibility; it changes nothing.
+    #[arg(
+        long,
+        env = "KAVACH_REQUIRE_HARDENING",
+        conflicts_with = "allow_relaxed"
+    )]
     require_hardening: bool,
+
+    /// Development only: start with relaxations (`--insecure-dev`, memory
+    /// stores, plain HTTP, dev keys, ...) instead of refusing. The principal
+    /// header and `--access-control none` are still refused on any listener
+    /// that is not loopback.
+    #[arg(long, env = "KAVACH_ALLOW_RELAXED")]
+    allow_relaxed: bool,
 
     /// Owner-only 32-byte hex key file for durable D17 review snapshots.
     #[arg(long, env = "KAVACH_REVIEW_SNAPSHOT_KEY_FILE")]
@@ -903,7 +918,8 @@ impl Cli {
             database_pool_size: self.database_pool_size,
             dataplane,
             credit_checkpoint,
-            require_hardening: self.require_hardening,
+            // The two flags conflict: hardening is on unless --allow-relaxed.
+            require_hardening: self.require_hardening || !self.allow_relaxed,
             review_snapshot_key_file: self.review_snapshot_key_file,
             review_snapshot_key_id: self.review_snapshot_key_id,
             review_snapshot_previous_keys: self
@@ -950,10 +966,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         ));
         violations
     };
-    if config.require_hardening {
-        // Before anything is built, migrated or written.
-        refuse_unless_hardened(&hardening_violations(&[]));
+    // Before anything is built, migrated or written. The loopback rule holds
+    // whatever the flags; the rest unless --allow-relaxed.
+    let mut listeners = vec![http_listen, grpc_listen];
+    if config.dataplane.is_some() {
+        listeners.extend([agent_listen, sor_listen]);
     }
+    let mut refused = kavach_api::hardening::loopback_violations(&config, &listeners);
+    if config.require_hardening {
+        refused.extend(hardening_violations(&[]));
+    }
+    refuse_unless_hardened(&refused);
     let mut state = AppState::from_config(&config).await?;
     if let Some(settings) = &console_login {
         let login = ConsoleLogin::start(settings, &config)
@@ -1213,7 +1236,10 @@ fn print_banner(
     let principal_sources = [
         (config.oidc.is_some(), "oidc-jwt"),
         (config.mtls_principal_san.is_some(), "mtls-san"),
-        (config.insecure_dev, "insecure-header"),
+        (
+            kavach_api::relaxations::principal_header_accepted(config),
+            "insecure-header",
+        ),
     ]
     .iter()
     .filter(|(on, _)| *on)
@@ -1225,7 +1251,7 @@ fn print_banner(
     } else {
         principal_sources
     };
-    if config.insecure_dev && !insecure {
+    if kavach_api::relaxations::principal_header_accepted(config) && !insecure {
         tracing::warn!(
             "--insecure-dev accepts the self-asserted X-Kavach-Principal \
              header. Anyone who can reach this port can claim any principal. Development only."

@@ -61,6 +61,7 @@ const api = [
   `--cedar-policy ${repo("crates/kavach-auth/policies/kavach.cedar")}`,
   `--cedar-entities ${repo("crates/kavach-auth/policies/entities.example.json")}`,
   "--insecure-dev",
+  "--allow-relaxed",
   `--oidc-issuer ${IDP_ORIGIN}`,
   "--oidc-audience kavach-api",
   `--oidc-jwks-file ${STACK}/jwks.json`,

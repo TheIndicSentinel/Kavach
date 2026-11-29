@@ -409,27 +409,33 @@ async fn a_production_start_shows_no_relaxation() {
     }
 }
 
-/// `--insecure-dev` with access control on: the header principal is accepted,
-/// and the process says that, and only that.
+/// `--insecure-dev` with OIDC configured: tokens name the principal, so the
+/// self-asserted header is refused (P1.1), and the process says that the
+/// development mode is on but the header is not.
 #[tokio::test]
-async fn insecure_dev_shows_in_runtime_and_metrics() {
+async fn insecure_dev_with_oidc_refuses_the_header() {
     let s = state_with(true).await;
-    let runtime = get_json(
-        &s,
-        "/v1/runtime",
-        &[("x-kavach-principal", "viewer-1".into())],
-    )
-    .await;
+    assert_eq!(
+        get(
+            &s,
+            "/v1/runtime",
+            &[("x-kavach-principal", "viewer-1".into())]
+        )
+        .await,
+        StatusCode::UNAUTHORIZED
+    );
+    let t = token("sso-user-7", &["viewers"]);
+    let runtime = get_json(&s, "/v1/runtime", &[bearer(&t)]).await;
     assert_eq!(runtime["insecure_dev"], true, "{runtime}");
     assert_eq!(
         runtime["relaxations"],
-        json!(["insecure_dev", "principal_header", "memory_evidence_store"]),
+        json!(["insecure_dev", "memory_evidence_store"]),
         "{runtime}"
     );
     assert_eq!(series(&s, "kavach_insecure_dev"), 1);
     for (name, expected) in [
         ("insecure_dev", 1),
-        ("principal_header", 1),
+        ("principal_header", 0),
         ("access_control_none", 0),
     ] {
         assert_eq!(relaxation(&s, name), expected, "{name}");

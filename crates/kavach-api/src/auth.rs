@@ -158,13 +158,15 @@ pub fn resolve_principal(
             issuer: None,
             subject: None,
         }),
-        (None, None, Some(principal)) if state.insecure_dev() => Ok(AuthenticatedPrincipal {
-            id: principal.to_string(),
-            groups: vec![],
-            source: PrincipalSource::InsecureHeader,
-            issuer: None,
-            subject: None,
-        }),
+        (None, None, Some(principal)) if state.principal_header_accepted() => {
+            Ok(AuthenticatedPrincipal {
+                id: principal.to_string(),
+                groups: vec![],
+                source: PrincipalSource::InsecureHeader,
+                issuer: None,
+                subject: None,
+            })
+        }
         _ => Err(ApiError::Unauthorized),
     }
 }
