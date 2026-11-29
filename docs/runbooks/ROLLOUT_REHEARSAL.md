@@ -11,7 +11,7 @@ Related: [MIGRATIONS.md](../MIGRATIONS.md) (how migrations are written and run),
 Used below, and present in the code:
 
 - `kavach-api` applies pending migrations at startup as the owner role (`--migration-database-url` / `KAVACH_MIGRATION_DATABASE_URL`), then serves as the runtime role (`--database-url`). Applied migrations are tracked with checksums in `_sqlx_migrations` (`crates/kavach-storage/src/postgres/migrate.rs`).
-- `--require-hardening` refuses to start while any relaxation is active; `--shutdown-grace-seconds` (default 30) bounds the orderly stop.
+- `kavach-api` refuses to start while any relaxation is active (the default; `--require-hardening` says so explicitly, `--allow-relaxed` is for development only); `--shutdown-grace-seconds` (default 30) bounds the orderly stop.
 - `GET /health` (both listeners), `GET /v1/runtime` and `GET /metrics` on the operator listener.
 - `kavach-evidence checkpoints`, `export` and `verify-bundle` (`crates/kavach-evidence-cli`), and the independent verifier `conformance/kavach_verify.py`.
 

@@ -159,8 +159,12 @@ Paths default via env vars; CLI flags override.
   --cedar-entities /etc/kavach/entities.json \
   --oidc-issuer https://idp.bank.example/realms/kavach \
   --oidc-audience kavach-api \
-  --oidc-jwks-file /etc/kavach/jwks.json
+  --oidc-jwks-file /etc/kavach/jwks.json \
+  --tls-cert /etc/kavach/tls/tls.crt \
+  --tls-key /etc/kavach/tls/tls.key
 ```
+
+**Secure by default.** `kavach-api` starts hardened: while any relaxation is on (`--insecure-dev`, a memory store, and the rest in [BYPASS_INVENTORY.md](BYPASS_INVENTORY.md)), its listeners are plain HTTP, or a secret file (the TLS key, the subject-pseudonym key, the HSM PIN file, the console client secret, review-snapshot keys) is readable by group or others, it refuses to start, lists every failed condition at once, and exits 78. `--allow-relaxed` (`KAVACH_ALLOW_RELAXED`) turns that off for development; never set it in a deployment. `--require-hardening` is still accepted and changes nothing. The listeners default to loopback (`127.0.0.1:8080`, `127.0.0.1:50051`): bind other addresses explicitly, as above. Whatever the flags, the self-asserted `X-Kavach-Principal` header and `--access-control none` are refused on any listener that is not loopback.
 
 **Endpoints**
 
@@ -284,7 +288,7 @@ kavach-keys verify-pack --signers signers.json --pack packs/finance/v0.yaml
 | `--oidc-groups-claim` | `KAVACH_OIDC_GROUPS_CLAIM` | `groups` | Array claim mapped to Cedar groups |
 | `--oidc-leeway-seconds` | `KAVACH_OIDC_LEEWAY_SECONDS` | `60` | Clock skew for `exp`/`nbf` |
 
-Issuer, audience and one JWKS source must be set together. Tokens must be signed with RS256, PS256, ES256 or EdDSA and carry a `kid`. Token groups become Cedar `Kavach::Group` parents (for example `admins`, `viewers`, `operators`), merged with memberships in `--cedar-entities`; name IdP groups to match your Cedar groups, or list users in the entities file. `X-Kavach-Principal` is refused (401) unless `--insecure-dev`; sending it together with a token is a 400.
+Issuer, audience and one JWKS source must be set together. Tokens must be signed with RS256, PS256, ES256 or EdDSA and carry a `kid`. Token groups become Cedar `Kavach::Group` parents (for example `admins`, `viewers`, `operators`), merged with memberships in `--cedar-entities`; name IdP groups to match your Cedar groups, or list users in the entities file. `X-Kavach-Principal` is refused (401) unless `--insecure-dev` with no OIDC or mTLS principal source configured, on loopback listeners only; sending it together with a token is a 400.
 
 *Keycloak (development):* create a realm and a confidential client with the service-account flow, add an audience mapper for `kavach-api` and a *Group Membership* mapper named `groups` (full path off). Then `--oidc-issuer http(s)://<host>/realms/<realm>`, `--oidc-jwks-url https://<host>/realms/<realm>/protocol/openid-connect/certs` (or save that JSON as the JWKS file), and get a token with `curl -d grant_type=client_credentials -d client_id=... -d client_secret=... https://<host>/realms/<realm>/protocol/openid-connect/token`.
 
@@ -371,7 +375,7 @@ Put the client secret alone on one line in a file only the API's user can read (
 
 Startup refuses a partial configuration, a value outside its bounds, a client id equal to an audience, a non-HTTPS redirect URI or endpoint outside `--insecure-dev`, and discovery that names another issuer. The routes are `GET /auth/config`, `GET /auth/login`, `GET /auth/callback`, `GET /auth/session` and `POST /auth/logout` on the operator listener (see `docs/openapi.yaml`). A request with the session cookie must also send `X-Kavach-Console: 1` and come from the console origin; with the cookie and `Authorization` (or `X-Kavach-Principal`) together it is refused.
 
-*Development IdP.* `cargo run -p kavach-api --example oidc_double -- --client-secret-file <dir>/console.secret --jwks-out <dir>/jwks.json [--listen 127.0.0.1:9400] [--sub dev-admin] [--groups admins]` starts the OIDC test double the Rust tests use: it signs in the one configured user without asking, writes a new JWKS each run (and a random client secret, owner-only, if the file is missing), and prints the `kavach-api` flags to use. Its URLs are plain-HTTP loopback, so `kavach-api` needs `--insecure-dev` with it, and the redirect URI must be `http://127.0.0.1:<port>/auth/callback` (or `localhost`). Never point a deployment at it.
+*Development IdP.* `cargo run -p kavach-api --example oidc_double -- --client-secret-file <dir>/console.secret --jwks-out <dir>/jwks.json [--listen 127.0.0.1:9400] [--sub dev-admin] [--groups admins]` starts the OIDC test double the Rust tests use: it signs in the one configured user without asking, writes a new JWKS each run (and a random client secret, owner-only, if the file is missing), and prints the `kavach-api` flags to use. Its URLs are plain-HTTP loopback, so `kavach-api` needs `--insecure-dev --allow-relaxed` with it, and the redirect URI must be `http://127.0.0.1:<port>/auth/callback` (or `localhost`). Never point a deployment at it.
 
 **mTLS principals (machine callers).** With `--tls-cert`, `--tls-key`, `--tls-client-ca` and `--mtls-principal-san uri` (env `KAVACH_MTLS_PRINCIPAL_SAN`; `dns` also supported), the client certificate's single URI SAN is the Cedar principal on HTTP and gRPC. Add that id to the entities file with its groups, for example:
 
