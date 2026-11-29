@@ -196,7 +196,7 @@ async fn tenant_isolation<S: AgentEvidenceStore>(
     const TENANT_A: &str = "ae-tenant-isolation-a";
     const TENANT_B: &str = "ae-tenant-isolation-b";
     const REQUEST_ID: &str = "shared-request";
-    const CREDENTIAL_ID: &str = "shared-credential";
+    const CREDENTIAL_ID: &str = "tenant-a-credential";
 
     let mut a = request(TENANT_A, REQUEST_ID, 1);
     a.contact = None;
@@ -205,7 +205,9 @@ async fn tenant_isolation<S: AgentEvidenceStore>(
     let mut b = request(TENANT_B, REQUEST_ID, 1);
     b.contact = None;
     b.draft.send_by = None;
-    b.credential_id = CREDENTIAL_ID.into();
+    // Credential ids are one-use and unique across tenants (migration 010),
+    // so tenant B gets its own; tenant A's id must still not resolve for B.
+    b.credential_id = "tenant-b-credential".into();
 
     let record_a = committed(
         store
