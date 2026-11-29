@@ -320,12 +320,15 @@ async fn insert_row(
     source_system: Option<&str>,
     event_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
+    // A decision always carries an idempotency key (migration 030), so a
+    // decision row without a request breaks only the request rule.
     sqlx::query(
         "INSERT INTO agent_decisions (tenant_id, partition_id, seq, record_id, prev_hash, \
             hash, sig, key_id, payload, kind, agent_id, request_id, idempotency_key, binding, \
             returned_decision, source_system, event_id) \
         VALUES ('kinds', 0, $1, $2, 'p', 'h', 's', 'k', $3, $4, $5, $6, \
-            CASE WHEN $4 = 'agent_decision' THEN $6 ELSE NULL END, $7, $8, $9, $10)",
+            CASE WHEN $4 = 'agent_decision' THEN COALESCE($6, 'no-request') ELSE NULL END, \
+            $7, $8, $9, $10)",
     )
     .bind(seq)
     .bind(format!("kinds-{seq}-{kind}-{}", event_id.unwrap_or("none")))
@@ -429,7 +432,8 @@ async fn record_kinds_keep_grants_triggers_and_one_record_per_position() {
 }
 
 /// The kinds changed no grant and no trigger: the runtime role may read and
-/// append, nothing more, and both append-only triggers are in place.
+/// append, nothing more, and both append-only triggers (plus the 040 HA
+/// write guard) are in place.
 async fn grants_and_triggers_are_unchanged(owner_pool: &sqlx::PgPool) {
     // The runtime role may read and append, nothing more.
     for (privilege, granted) in [
@@ -456,9 +460,15 @@ async fn grants_and_triggers_are_unchanged(owner_pool: &sqlx::PgPool) {
     .await
     .unwrap();
     triggers.sort();
+    // 040 adds the HA write guard to every runtime-writable table; it passes
+    // every write unless active/passive fencing is enabled for the session.
     assert_eq!(
         triggers,
-        ["agent_decisions_append_only", "agent_decisions_no_truncate"]
+        [
+            "agent_decisions_append_only",
+            "agent_decisions_no_truncate",
+            "kavach_active_write_guard"
+        ]
     );
 }
 

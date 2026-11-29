@@ -911,6 +911,328 @@ impl Cli {
     }
 }
 
+#[tokio::main]
+#[allow(clippy::too_many_lines)] // one startup sequence, read top to bottom
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let cli = Cli::parse();
+    kavach_telemetry::init(cli.log_format)?;
+    let ha_active_passive = cli.ha_active_passive;
+    let http_listen = cli.listen;
+    let grpc_listen = cli.grpc_listen;
+    let sor_listen = cli.agents.sor_listen;
+    let agent_listen = cli.agents.agent_listen;
+    let grace = std::time::Duration::from_secs(cli.agents.shutdown_grace_seconds);
+    let agent_only = cli.agents.agent_only;
+    let invalid = |msg: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg);
+    let limits = cli.listener_limits().map_err(invalid)?;
+    let (config, console_login) = cli.into_config().map_err(invalid)?;
+    if ha_active_passive && !matches!(&config.evidence_store, EvidenceStoreKind::Postgres { .. }) {
+        return Err(invalid("--ha-active-passive requires Postgres storage".into()).into());
+    }
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    validate_request_timeout(&limits, &config).map_err(invalid)?;
+    let hardening_violations = |built: &[kavach_api::relaxations::Relaxation]| {
+        let mut violations = kavach_api::hardening::violations(&config, built);
+        violations.extend(kavach_api::hardening::console_login_violations(
+            console_login.as_ref(),
+        ));
+        violations
+    };
+    if config.require_hardening {
+        // Before anything is built, migrated or written.
+        refuse_unless_hardened(&hardening_violations(&[]));
+    }
+    let mut state = AppState::from_config(&config).await?;
+    if let Some(settings) = &console_login {
+        let login = ConsoleLogin::start(settings, &config)
+            .await
+            .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))?;
+        tracing::info!(
+            origin = %login.origin(),
+            "console sign-in enabled (ADR-018): HttpOnly session cookie, tokens kept server-side"
+        );
+        state = state.with_console_login(Arc::new(login));
+    }
+    let ha_lease_task = if ha_active_passive {
+        let lease_store = state
+            .active_lease_store()
+            .ok_or_else(|| invalid("HA lease store is unavailable".into()))?;
+        let (fence, task) = kavach_api::ha_lease::start(
+            lease_store,
+            config.roles.tenant_id.clone(),
+            stop_rx.clone(),
+        )
+        .await
+        .map_err(|_| std::io::Error::other("HA lease token could not be generated"))?;
+        state = state.with_ha_fence(fence);
+        Some(task)
+    } else {
+        None
+    };
+    let state = Arc::new(state);
+    if config.require_hardening {
+        // What only the build knows (a relaxation of the agent surfaces).
+        let built = state
+            .dataplane()
+            .map(|dp| dp.relaxations().to_vec())
+            .unwrap_or_default();
+        refuse_unless_hardened(&hardening_violations(&built));
+    }
+    kavach_api::revocation_audit::start(&state);
+    let pack_sha256 = state
+        .runtime()?
+        .pack_sha256
+        .unwrap_or_else(|| "none".into());
+    let http_app = router(state.clone());
+    let sor_app = state
+        .dataplane()
+        .is_some()
+        .then(|| kavach_api::dataplane::sor_router(state.clone()));
+    let agent_app = state
+        .dataplane()
+        .is_some()
+        .then(|| kavach_api::dataplane::agent_router(state.clone()));
+    let tools_sha256 = state.dataplane().map(|dp| {
+        format!(
+            "{}; credentials signed by {} for {}; references: {}",
+            dp.core().tools().digest(),
+            dp.broker().kid(),
+            dp.broker().audiences().collect::<Vec<_>>().join(", "),
+            dp.resolver().describe()
+        )
+    });
+    let review_snapshot_store = state.review_snapshot_store().clone();
+    let stopping = state.clone();
+    let grpc_service = GrpcEvaluateService::with_limits(state, &limits);
+
+    print_banner(&config, http_listen, grpc_listen, &pack_sha256);
+
+    log_agent_surfaces(
+        agent_only,
+        tools_sha256.as_deref(),
+        agent_listen,
+        sor_listen,
+    );
+
+    let tls_ref = config.tls.as_ref();
+    // One signal stops every listener. A listener stops accepting at once
+    // and lets its requests finish.
+    // REL-04: the lease task is supervised below. It ends only on stop or
+    // after fencing; any other end (panic, abort) must not leave a process
+    // that believes it holds the lease.
+    let ha_lease_exit = async move {
+        match ha_lease_task {
+            Some(task) => task.await,
+            None => std::future::pending().await,
+        }
+    };
+    let _review_snapshot_cleanup =
+        kavach_api::review_snapshot_cleanup::start(review_snapshot_store, stop_rx.clone());
+    let _runtime_pointer_sync =
+        kavach_api::runtime_pointer_sync::start(stopping.clone(), stop_rx.clone());
+    let stopped = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
+        let _ = rx.wait_for(|stop| *stop).await;
+    };
+    let (sor_stop, agent_stop, http_stop, grpc_stop) = (
+        stopped(stop_rx.clone()),
+        stopped(stop_rx.clone()),
+        stopped(stop_rx.clone()),
+        stopped(stop_rx),
+    );
+    let servers = async move {
+        tokio::try_join!(
+            async move {
+                if let Some(app) = sor_app {
+                    serve_http_until_with_limits(app, sor_listen, tls_ref, sor_stop, grace, limits)
+                        .await?;
+                }
+                Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+            },
+            async move {
+                if let Some(app) = agent_app {
+                    serve_http_until_with_limits(
+                        app,
+                        agent_listen,
+                        tls_ref,
+                        agent_stop,
+                        grace,
+                        limits,
+                    )
+                    .await?;
+                }
+                Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+            },
+            async move {
+                serve_http_until_with_limits(
+                    http_app,
+                    http_listen,
+                    tls_ref,
+                    http_stop,
+                    grace,
+                    limits,
+                )
+                .await?;
+                Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+            },
+            async move {
+                // The evaluate service is the credit track's: not served.
+                if agent_only {
+                    return Ok::<(), Box<dyn std::error::Error + Send + Sync>>(());
+                }
+                serve_grpc_until(grpc_service, grpc_listen, tls_ref, grpc_stop, limits).await?;
+                Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+            }
+        )
+    };
+    tokio::pin!(servers);
+    tokio::pin!(ha_lease_exit);
+    let lease_task_ended = tokio::select! {
+        served = &mut servers => {
+            served?;
+            return Ok(());
+        }
+        () = shutdown::termination() => None,
+        ended = &mut ha_lease_exit => Some(ended),
+    };
+    if let Some(ended) = &lease_task_ended {
+        // Readiness and every gated route answer 503 from here on.
+        stopping.ha_fence().fence();
+        stopping.metrics().observe_background_task_exit("ha_lease");
+        match ended {
+            Ok(()) => tracing::error!(
+                "HA lease task ended (lease lost or fenced); process is fenced and shutting down for a restart"
+            ),
+            Err(error) => tracing::error!(
+                %error,
+                "HA lease task died; process is fenced and shutting down for a restart"
+            ),
+        }
+    }
+
+    shutdown::stop_and_checkpoint_with_credit(
+        servers.as_mut(),
+        &stop_tx,
+        grace,
+        stopping.dataplane(),
+        stopping
+            .credit_checkpointer()
+            .filter(|_| stopping.dataplane().is_none()),
+    )
+    .await?;
+    if lease_task_ended.is_some() {
+        return Err(std::io::Error::other(
+            "HA lease task ended before shutdown; restart as standby",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// Prints every violation and exits with `EX_CONFIG`; returns when there is
+/// none.
+fn refuse_unless_hardened(violations: &[kavach_api::hardening::Violation]) {
+    if violations.is_empty() {
+        return;
+    }
+    eprintln!(
+        "{}",
+        kavach_api::hardening::refusal("kavach-api", violations)
+    );
+    std::process::exit(kavach_api::hardening::EXIT_REFUSED);
+}
+
+/// What the agent surfaces serve, once, at startup.
+fn log_agent_surfaces(
+    agent_only: bool,
+    tools: Option<&str>,
+    agent_listen: SocketAddr,
+    sor_listen: SocketAddr,
+) {
+    if agent_only {
+        tracing::info!(
+            "agent-only mode: the evaluate, pack, model, retention, incident and batch routes, \
+             the console and the gRPC evaluate service are not served"
+        );
+    }
+    if let Some(tools) = tools {
+        tracing::info!(
+            "agent surfaces enabled: agents on {agent_listen} (the only listener for the agent \
+             network), /v1/sor/events on {sor_listen} (backend network only); tool registry \
+             {tools}"
+        );
+    } else {
+        tracing::info!("agent surfaces disabled (no --agent-oidc-audience)");
+    }
+}
+
+/// Startup summary and warnings for unsafe development settings.
+fn print_banner(
+    config: &ApiConfig,
+    http_listen: SocketAddr,
+    grpc_listen: SocketAddr,
+    pack_sha256: &str,
+) {
+    let tls_mode = if config.tls.as_ref().is_some_and(TlsConfig::is_mtls) {
+        "mTLS"
+    } else if config.tls.is_some() {
+        "TLS"
+    } else {
+        "plain"
+    };
+
+    let insecure = matches!(config.access_control, AccessControlKind::None);
+    let principal_sources = [
+        (config.oidc.is_some(), "oidc-jwt"),
+        (config.mtls_principal_san.is_some(), "mtls-san"),
+        (config.insecure_dev, "insecure-header"),
+    ]
+    .iter()
+    .filter(|(on, _)| *on)
+    .map(|(_, name)| *name)
+    .collect::<Vec<_>>()
+    .join("+");
+    let principal_sources = if principal_sources.is_empty() {
+        "none".to_string()
+    } else {
+        principal_sources
+    };
+    if config.insecure_dev && !insecure {
+        tracing::warn!(
+            "--insecure-dev accepts the self-asserted X-Kavach-Principal \
+             header. Anyone who can reach this port can claim any principal. Development only."
+        );
+    }
+    if insecure {
+        tracing::warn!(
+            "running with --insecure-dev: access control is DISABLED and \
+             every request is allowed. Never use this outside local development."
+        );
+    }
+    let relaxations = kavach_api::relaxations::of_config(config)
+        .iter()
+        .map(|r| r.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    if !relaxations.is_empty() {
+        tracing::warn!(
+            relaxations = %relaxations,
+            "this process runs with guarantees relaxed (see /v1/runtime and the \
+             kavach_relaxation_active metric)"
+        );
+    }
+    tracing::info!(
+        "listening http={} grpc={} transport={} evidence={:?} access_control={:?} \
+         principal_sources={principal_sources} insecure_dev={} pack_sha256={}",
+        http_listen,
+        grpc_listen,
+        tls_mode,
+        config.evidence_store,
+        config.access_control,
+        insecure,
+        pack_sha256
+    );
+}
+
 #[cfg(test)]
 mod review_snapshot_cli_tests {
     use super::*;
@@ -1041,298 +1363,4 @@ mod review_snapshot_cli_tests {
             assert!(parse_reference_vault_previous_key(value).is_err());
         }
     }
-}
-
-#[tokio::main]
-#[allow(clippy::too_many_lines)] // one startup sequence, read top to bottom
-async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let cli = Cli::parse();
-    kavach_telemetry::init(cli.log_format)?;
-    let ha_active_passive = cli.ha_active_passive;
-    let http_listen = cli.listen;
-    let grpc_listen = cli.grpc_listen;
-    let sor_listen = cli.agents.sor_listen;
-    let agent_listen = cli.agents.agent_listen;
-    let grace = std::time::Duration::from_secs(cli.agents.shutdown_grace_seconds);
-    let agent_only = cli.agents.agent_only;
-    let invalid = |msg: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg);
-    let limits = cli.listener_limits().map_err(invalid)?;
-    let (config, console_login) = cli.into_config().map_err(invalid)?;
-    if ha_active_passive && !matches!(&config.evidence_store, EvidenceStoreKind::Postgres { .. }) {
-        return Err(invalid("--ha-active-passive requires Postgres storage".into()).into());
-    }
-    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-    validate_request_timeout(&limits, &config).map_err(invalid)?;
-    let hardening_violations = |built: &[kavach_api::relaxations::Relaxation]| {
-        let mut violations = kavach_api::hardening::violations(&config, built);
-        violations.extend(kavach_api::hardening::console_login_violations(
-            console_login.as_ref(),
-        ));
-        violations
-    };
-    if config.require_hardening {
-        // Before anything is built, migrated or written.
-        refuse_unless_hardened(&hardening_violations(&[]));
-    }
-    let mut state = AppState::from_config(&config).await?;
-    if let Some(settings) = &console_login {
-        let login = ConsoleLogin::start(settings, &config)
-            .await
-            .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))?;
-        tracing::info!(
-            origin = %login.origin(),
-            "console sign-in enabled (ADR-018): HttpOnly session cookie, tokens kept server-side"
-        );
-        state = state.with_console_login(Arc::new(login));
-    }
-    let ha_lease_task = if ha_active_passive {
-        let lease_store = state
-            .active_lease_store()
-            .ok_or_else(|| invalid("HA lease store is unavailable".into()))?;
-        let (fence, task) = kavach_api::ha_lease::start(
-            lease_store,
-            config.roles.tenant_id.clone(),
-            stop_rx.clone(),
-        )
-        .await?;
-        state = state.with_ha_fence(fence);
-        Some(task)
-    } else {
-        None
-    };
-    let state = Arc::new(state);
-    if config.require_hardening {
-        // What only the build knows (a relaxation of the agent surfaces).
-        let built = state
-            .dataplane()
-            .map(|dp| dp.relaxations().to_vec())
-            .unwrap_or_default();
-        refuse_unless_hardened(&hardening_violations(&built));
-    }
-    kavach_api::revocation_audit::start(&state);
-    let pack_sha256 = state
-        .runtime()?
-        .pack_sha256
-        .unwrap_or_else(|| "none".into());
-    let http_app = router(state.clone());
-    let sor_app = state
-        .dataplane()
-        .is_some()
-        .then(|| kavach_api::dataplane::sor_router(state.clone()));
-    let agent_app = state
-        .dataplane()
-        .is_some()
-        .then(|| kavach_api::dataplane::agent_router(state.clone()));
-    let tools_sha256 = state.dataplane().map(|dp| {
-        format!(
-            "{}; credentials signed by {} for {}; references: {}",
-            dp.core().tools().digest(),
-            dp.broker().kid(),
-            dp.broker().audiences().collect::<Vec<_>>().join(", "),
-            dp.resolver().describe()
-        )
-    });
-    let review_snapshot_store = state.review_snapshot_store().clone();
-    let stopping = state.clone();
-    let grpc_service = GrpcEvaluateService::with_limits(state, &limits);
-
-    print_banner(&config, http_listen, grpc_listen, &pack_sha256);
-
-    log_agent_surfaces(
-        agent_only,
-        tools_sha256.as_deref(),
-        agent_listen,
-        sor_listen,
-    );
-
-    let tls_ref = config.tls.as_ref();
-    // One signal stops every listener. A listener stops accepting at once
-    // and lets its requests finish.
-    let _ha_lease_task = ha_lease_task;
-    let _review_snapshot_cleanup =
-        kavach_api::review_snapshot_cleanup::start(review_snapshot_store, stop_rx.clone());
-    let _runtime_pointer_sync =
-        kavach_api::runtime_pointer_sync::start(stopping.clone(), stop_rx.clone());
-    let stopped = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
-        let _ = rx.wait_for(|stop| *stop).await;
-    };
-    let (sor_stop, agent_stop, http_stop, grpc_stop) = (
-        stopped(stop_rx.clone()),
-        stopped(stop_rx.clone()),
-        stopped(stop_rx.clone()),
-        stopped(stop_rx),
-    );
-    let servers = async move {
-        tokio::try_join!(
-            async move {
-                if let Some(app) = sor_app {
-                    serve_http_until_with_limits(app, sor_listen, tls_ref, sor_stop, grace, limits)
-                        .await?;
-                }
-                Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
-            },
-            async move {
-                if let Some(app) = agent_app {
-                    serve_http_until_with_limits(
-                        app,
-                        agent_listen,
-                        tls_ref,
-                        agent_stop,
-                        grace,
-                        limits,
-                    )
-                    .await?;
-                }
-                Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
-            },
-            async move {
-                serve_http_until_with_limits(
-                    http_app,
-                    http_listen,
-                    tls_ref,
-                    http_stop,
-                    grace,
-                    limits,
-                )
-                .await?;
-                Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
-            },
-            async move {
-                // The evaluate service is the credit track's: not served.
-                if agent_only {
-                    return Ok::<(), Box<dyn std::error::Error + Send + Sync>>(());
-                }
-                serve_grpc_until(grpc_service, grpc_listen, tls_ref, grpc_stop, limits).await?;
-                Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
-            }
-        )
-    };
-    tokio::pin!(servers);
-    let told_to_stop = tokio::select! {
-        served = &mut servers => {
-            served?;
-            false
-        }
-        () = shutdown::termination() => true,
-    };
-    if !told_to_stop {
-        return Ok(());
-    }
-
-    shutdown::stop_and_checkpoint_with_credit(
-        servers.as_mut(),
-        &stop_tx,
-        grace,
-        stopping.dataplane(),
-        stopping
-            .credit_checkpointer()
-            .filter(|_| stopping.dataplane().is_none()),
-    )
-    .await
-    .map_err(Into::into)
-}
-
-/// Prints every violation and exits with `EX_CONFIG`; returns when there is
-/// none.
-fn refuse_unless_hardened(violations: &[kavach_api::hardening::Violation]) {
-    if violations.is_empty() {
-        return;
-    }
-    eprintln!(
-        "{}",
-        kavach_api::hardening::refusal("kavach-api", violations)
-    );
-    std::process::exit(kavach_api::hardening::EXIT_REFUSED);
-}
-
-/// What the agent surfaces serve, once, at startup.
-fn log_agent_surfaces(
-    agent_only: bool,
-    tools: Option<&str>,
-    agent_listen: SocketAddr,
-    sor_listen: SocketAddr,
-) {
-    if agent_only {
-        tracing::info!(
-            "agent-only mode: the evaluate, pack, model, retention, incident and batch routes, \
-             the console and the gRPC evaluate service are not served"
-        );
-    }
-    if let Some(tools) = tools {
-        tracing::info!(
-            "agent surfaces enabled: agents on {agent_listen} (the only listener for the agent \
-             network), /v1/sor/events on {sor_listen} (backend network only); tool registry \
-             {tools}"
-        );
-    } else {
-        tracing::info!("agent surfaces disabled (no --agent-oidc-audience)");
-    }
-}
-
-/// Startup summary and warnings for unsafe development settings.
-fn print_banner(
-    config: &ApiConfig,
-    http_listen: SocketAddr,
-    grpc_listen: SocketAddr,
-    pack_sha256: &str,
-) {
-    let tls_mode = if config.tls.as_ref().is_some_and(TlsConfig::is_mtls) {
-        "mTLS"
-    } else if config.tls.is_some() {
-        "TLS"
-    } else {
-        "plain"
-    };
-
-    let insecure = matches!(config.access_control, AccessControlKind::None);
-    let principal_sources = [
-        (config.oidc.is_some(), "oidc-jwt"),
-        (config.mtls_principal_san.is_some(), "mtls-san"),
-        (config.insecure_dev, "insecure-header"),
-    ]
-    .iter()
-    .filter(|(on, _)| *on)
-    .map(|(_, name)| *name)
-    .collect::<Vec<_>>()
-    .join("+");
-    let principal_sources = if principal_sources.is_empty() {
-        "none".to_string()
-    } else {
-        principal_sources
-    };
-    if config.insecure_dev && !insecure {
-        tracing::warn!(
-            "--insecure-dev accepts the self-asserted X-Kavach-Principal \
-             header. Anyone who can reach this port can claim any principal. Development only."
-        );
-    }
-    if insecure {
-        tracing::warn!(
-            "running with --insecure-dev: access control is DISABLED and \
-             every request is allowed. Never use this outside local development."
-        );
-    }
-    let relaxations = kavach_api::relaxations::of_config(config)
-        .iter()
-        .map(|r| r.as_str())
-        .collect::<Vec<_>>()
-        .join(",");
-    if !relaxations.is_empty() {
-        tracing::warn!(
-            relaxations = %relaxations,
-            "this process runs with guarantees relaxed (see /v1/runtime and the \
-             kavach_relaxation_active metric)"
-        );
-    }
-    tracing::info!(
-        "listening http={} grpc={} transport={} evidence={:?} access_control={:?} \
-         principal_sources={principal_sources} insecure_dev={} pack_sha256={}",
-        http_listen,
-        grpc_listen,
-        tls_mode,
-        config.evidence_store,
-        config.access_control,
-        insecure,
-        pack_sha256
-    );
 }

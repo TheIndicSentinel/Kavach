@@ -30,7 +30,6 @@ use crate::governance::RuntimeResponse;
 use crate::registry::pack_source_path;
 
 pub const DEFAULT_CHANGE_TTL_HOURS: u64 = 24;
-const TENANT: &str = "default";
 const NO_APPROVER: &str = "-";
 const MAX_REASON_CHARS: usize = 1000;
 
@@ -359,7 +358,7 @@ impl AppState {
         let now = Utc::now();
         let mut request = ChangeRequest {
             id: uuid::Uuid::new_v4().to_string(),
-            tenant_id: TENANT.into(),
+            tenant_id: self.tenant_id().into(),
             kind: proposal.kind,
             params: prepared.params,
             binding: prepared.binding,
@@ -400,6 +399,9 @@ impl AppState {
 
     /// Approves and applies a pending request. A retry by the same approver
     /// after success returns the applied request.
+    // One approval sequence (who may approve, digest echo, apply, record),
+    // read top to bottom; splitting it would scatter the checks.
+    #[allow(clippy::too_many_lines)]
     pub async fn approve_change(
         &self,
         approver: &Authorized,

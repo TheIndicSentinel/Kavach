@@ -196,7 +196,7 @@ async fn tenant_isolation<S: AgentEvidenceStore>(
     const TENANT_A: &str = "ae-tenant-isolation-a";
     const TENANT_B: &str = "ae-tenant-isolation-b";
     const REQUEST_ID: &str = "shared-request";
-    const CREDENTIAL_ID: &str = "shared-credential";
+    const CREDENTIAL_ID: &str = "tenant-a-credential";
 
     let mut a = request(TENANT_A, REQUEST_ID, 1);
     a.contact = None;
@@ -205,7 +205,9 @@ async fn tenant_isolation<S: AgentEvidenceStore>(
     let mut b = request(TENANT_B, REQUEST_ID, 1);
     b.contact = None;
     b.draft.send_by = None;
-    b.credential_id = CREDENTIAL_ID.into();
+    // Credential ids are one-use and unique across tenants (migration 010),
+    // so tenant B gets its own; tenant A's id must still not resolve for B.
+    b.credential_id = "tenant-b-credential".into();
 
     let record_a = committed(
         store
@@ -544,6 +546,8 @@ async fn execution_idempotency_preserves_original_request<S: AgentEvidenceStore>
     );
     let mut execution = request(tenant, request_id, 3);
     execution.idempotency_key = "execution-approved-1".into();
+    // The release carries its own one-use credential id (migration 031).
+    execution.credential_id = "cred-execution-approved-1".into();
     execution.binding.request_id = Some(request_id.into());
     execution.binding.approval_id = Some("approval-1".into());
     execution.binding.execution_id = Some("execution-approved-1".into());

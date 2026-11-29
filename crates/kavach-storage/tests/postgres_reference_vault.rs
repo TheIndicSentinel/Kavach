@@ -60,6 +60,7 @@ fn trusted_now(now: chrono::DateTime<Utc>) -> TrustedNow {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // one update lifecycle: replay, rotation, source pinning, read back
 async fn signed_reference_updates_are_encrypted_atomic_and_source_pinned() {
     let Some((owner_url, runtime_url)) = isolated_database_urls().await else {
         return;
@@ -113,9 +114,9 @@ async fn signed_reference_updates_are_encrypted_atomic_and_source_pinned() {
     let token = jws::sign(&signer, "lms-1", TYP_AUTHORITY_UPDATE, &first)
         .await
         .unwrap();
-    let verified = verifier.verify(&token, trusted_now(now)).unwrap();
-    assert!(!writer.apply(&verified).await.unwrap().replayed);
-    assert!(writer.apply(&verified).await.unwrap().replayed);
+    let accepted = verifier.verify(&token, trusted_now(now)).unwrap();
+    assert!(!writer.apply(&accepted).await.unwrap().replayed);
+    assert!(writer.apply(&accepted).await.unwrap().replayed);
 
     let other_tenant_update = event("tenant-b", now, "destination-b-1", "lms", "+910000000010");
     let token = jws::sign(
@@ -126,10 +127,10 @@ async fn signed_reference_updates_are_encrypted_atomic_and_source_pinned() {
     )
     .await
     .unwrap();
-    let verified = other_tenant_verifier
+    let other_tenant_accepted = other_tenant_verifier
         .verify(&token, trusted_now(now))
         .unwrap();
-    assert!(!writer.apply(&verified).await.unwrap().replayed);
+    assert!(!writer.apply(&other_tenant_accepted).await.unwrap().replayed);
 
     let history_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM authority_updates")
         .fetch_one(&runtime.pool)
@@ -276,7 +277,8 @@ async fn signed_reference_updates_are_encrypted_atomic_and_source_pinned() {
         .fetch_one(&runtime.pool)
         .await
         .unwrap();
-    assert_eq!(history_count, 2);
+    // Two tenant-a rows plus the tenant-b row written above.
+    assert_eq!(history_count, 3);
     assert_eq!(
         resolver
             .resolve(TENANT, SUBJECT, "sms")
