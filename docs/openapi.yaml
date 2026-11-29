@@ -1802,9 +1802,9 @@ components:
         credit_checkpoints:
           type: object
           description: >-
-            Credit decision-event checkpoint health, present when the agent surfaces and their
-            checkpoint key are configured. A credit-only API configuration does not start this
-            writer yet.
+            Credit decision-event checkpoint health, present when a checkpoint writer is
+            running: with the agent surfaces and their checkpoint key, or on a Postgres
+            credit-only deployment with its own credit checkpoint configuration.
           required:
             - checkpoint_lag_seconds
             - checkpoint_stalled

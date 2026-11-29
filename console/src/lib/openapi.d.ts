@@ -1101,7 +1101,7 @@ export interface components {
             model_pack_mismatch: boolean;
             stored_pointer_version: number;
             pointer_drift: boolean;
-            /** @description Credit decision-event checkpoint health when agent surfaces are configured. */
+            /** @description Credit decision-event checkpoint health, present when a checkpoint writer is running: with the agent surfaces and their checkpoint key, or on a Postgres credit-only deployment with its own credit checkpoint configuration. */
             credit_checkpoints?: {
                 checkpoint_lag_seconds: number;
                 checkpoint_stalled: boolean;
