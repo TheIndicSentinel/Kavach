@@ -779,20 +779,48 @@ impl<V: MandateVerifier, S: AgentEvidenceStore + AgentStateStore> AuthorizeCore<
         call: &ToolCall,
         mode: Mode,
     ) -> Result<Decided, PortError> {
-        self.authorize_inner(agent, call, mode, None).await
+        self.authorize_with_task_taint(agent, call, mode, false)
+            .await
+    }
+
+    /// Decides a tool call with server-derived task risk state. Callers must
+    /// obtain `task_tainted` from the task-taint store, never from the request.
+    pub async fn authorize_with_task_taint(
+        &self,
+        agent: &AgentIdentity,
+        call: &ToolCall,
+        mode: Mode,
+        task_tainted: bool,
+    ) -> Result<Decided, PortError> {
+        self.authorize_inner(agent, call, mode, None, task_tainted)
+            .await
     }
 
     /// Verifies a fixed model action against the active mandate, the exact
     /// tenant-scoped passport grant, Cedar and current agent state, then
     /// appends the signed invocation record. The caller may forward only
     /// when the returned decision is PASS and `created` is true.
-    #[allow(clippy::too_many_lines)] // one model call, mandate to signed record, read top to bottom
     pub async fn authorize_model_invocation(
         &self,
         agent: &AgentIdentity,
         call: &ToolCall,
         role: ModelInvocationRole,
         model_digest: &str,
+    ) -> Result<ModelInvocationAppend, PortError> {
+        self.authorize_model_invocation_with_task_taint(agent, call, role, model_digest, false)
+            .await
+    }
+
+    /// Model invocation variant carrying the server-derived taint state into
+    /// the signed invocation signal set. Model output does not gain authority.
+    #[allow(clippy::too_many_lines)] // one model call, mandate to signed record, read top to bottom
+    pub async fn authorize_model_invocation_with_task_taint(
+        &self,
+        agent: &AgentIdentity,
+        call: &ToolCall,
+        role: ModelInvocationRole,
+        model_digest: &str,
+        task_tainted: bool,
     ) -> Result<ModelInvocationAppend, PortError> {
         validate_request_id(&call.request_id)?;
         if call.mandate_id.is_empty() || call.mandate_id.len() > 128 {
@@ -869,9 +897,13 @@ impl<V: MandateVerifier, S: AgentEvidenceStore + AgentStateStore> AuthorizeCore<
                                     call,
                                     &verified.mandate,
                                     &assessment,
+                                    task_tainted,
                                     false,
                                 )
                                 .await;
+                            if task_tainted {
+                                reasons.push("task_tainted".into());
+                            }
                             if !self.verifier.passport_allows_action(
                                 tenant,
                                 &agent.agent_id,
@@ -885,6 +917,9 @@ impl<V: MandateVerifier, S: AgentEvidenceStore + AgentStateStore> AuthorizeCore<
                     }
                 }
             };
+        if task_tainted && !signals.iter().any(|signal| signal == "task_tainted") {
+            signals.push("task_tainted".into());
+        }
         if !assessment.violations.is_empty() {
             policy_decision = Decision::Block;
             signals.clone_from(&assessment.violations);
@@ -946,7 +981,19 @@ impl<V: MandateVerifier, S: AgentEvidenceStore + AgentStateStore> AuthorizeCore<
         call: &ToolCall,
         release: &kavach_ports::ReviewReleaseRecord,
     ) -> Result<Decided, PortError> {
-        self.authorize_inner(agent, call, Mode::Commit, Some(release))
+        self.authorize_released_with_task_taint(agent, call, release, false)
+            .await
+    }
+
+    /// Exact-action release path with current server-derived task risk state.
+    pub async fn authorize_released_with_task_taint(
+        &self,
+        agent: &AgentIdentity,
+        call: &ToolCall,
+        release: &kavach_ports::ReviewReleaseRecord,
+        task_tainted: bool,
+    ) -> Result<Decided, PortError> {
+        self.authorize_inner(agent, call, Mode::Commit, Some(release), task_tainted)
             .await
     }
 
@@ -956,6 +1003,7 @@ impl<V: MandateVerifier, S: AgentEvidenceStore + AgentStateStore> AuthorizeCore<
         call: &ToolCall,
         mode: Mode,
         release: Option<&kavach_ports::ReviewReleaseRecord>,
+        task_tainted: bool,
     ) -> Result<Decided, PortError> {
         validate_request_id(&call.request_id)?;
         let action = AgentAction::from_name(&call.action)
@@ -999,9 +1047,13 @@ impl<V: MandateVerifier, S: AgentEvidenceStore + AgentStateStore> AuthorizeCore<
                             call,
                             &mandate,
                             &assessment,
+                            task_tainted,
                             release.is_some(),
                         )
                         .await;
+                    if task_tainted {
+                        reasons.push("task_tainted".into());
+                    }
                     if state != AgentState::Active {
                         reasons.push(format!("agent_state:{}", state.as_str()));
                     }
@@ -1141,7 +1193,7 @@ impl<V: MandateVerifier, S: AgentEvidenceStore + AgentStateStore> AuthorizeCore<
         valid.then_some(release)
     }
 
-    #[allow(clippy::too_many_arguments)] // one policy evaluation; `with_approval` adds the AUTHZ-01 re-run
+    #[allow(clippy::too_many_arguments)] // one policy evaluation (`task_tainted` is an input); `with_approval` adds the AUTHZ-01 re-run
     async fn decide(
         &self,
         agent: &AgentIdentity,
@@ -1150,6 +1202,7 @@ impl<V: MandateVerifier, S: AgentEvidenceStore + AgentStateStore> AuthorizeCore<
         call: &ToolCall,
         mandate: &Mandate,
         assessment: &Assessment,
+        task_tainted: bool,
         with_approval: bool,
     ) -> (Decision, Vec<String>, Option<Decision>) {
         if !assessment.violations.is_empty() {
@@ -1181,7 +1234,7 @@ impl<V: MandateVerifier, S: AgentEvidenceStore + AgentStateStore> AuthorizeCore<
             channel: call.channel.clone(),
             waiver_bps: call.waiver_bps,
             contacts_today,
-            task_tainted: false,
+            task_tainted,
             agent_state: state,
             approval_valid: false,
             now,

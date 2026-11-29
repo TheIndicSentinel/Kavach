@@ -11,6 +11,7 @@
 //!   agent surfaces need Postgres and a readable kernel clock.
 
 use std::collections::BTreeSet;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -25,8 +26,8 @@ use kavach_credential::{JoseCredentialBroker, RecipientKey};
 use kavach_dataplane::ReviewActionSnapshot;
 use kavach_dataplane::{
     execute, AgentIdentity, AuthorizeConfig, AuthorizeCore, CheckpointPolicy, Checkpointer,
-    Decided, FixtureResolver, GatewayDeps, GatewayError, GatewayReply, Mode, RegistryTrust,
-    ToolRegistry, ToolRequest, WhatIfStore,
+    Decided, FixtureResolver, GatewayDeps, GatewayError, GatewayReply, MandateVerifier, Mode,
+    RegistryTrust, ToolRegistry, ToolRequest, WhatIfStore,
 };
 use kavach_domain::authority::AuthorityChange;
 use kavach_domain::mandate::{
@@ -55,7 +56,7 @@ use kavach_ports::ReviewApprovalStore as _;
 use kavach_ports::{
     ConsentSource, ContactPreferenceSource, ErrorClass, KeyAlgorithm, KeyProvider, MandateStore,
     PortError, PublicKey, ReplayGuard, RevocationCursor, StoredMandate, StoredRevocation,
-    SyncStatus, TimeSource, TrustedNow,
+    SyncStatus, TaskTaint, TaskTaintSource, TaskTaintStore, TimeSource, TrustedNow,
 };
 use kavach_ports::{CredentialBroker, Destination, ReferenceResolver};
 use kavach_storage::{
@@ -914,6 +915,66 @@ pub enum ContactPreferenceBackend {
     Postgres(kavach_storage::PostgresContactPreferenceSource),
 }
 
+/// Monotonic task taint uses the same storage mode as the agent dataplane.
+pub enum TaskTaintBackend {
+    Memory(kavach_storage::MemoryTaskTaintStore),
+    Postgres(kavach_storage::PostgresTaskTaintStore),
+}
+
+impl TaskTaintBackend {
+    /// Inject one memory-store read failure into the next API request.
+    /// Available only to route tests compiled with `test-support`.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn fail_next_read_for_tests(&self) -> bool {
+        match self {
+            Self::Memory(store) => {
+                store.fail_next_read_for_tests();
+                true
+            }
+            Self::Postgres(_) => false,
+        }
+    }
+
+    /// Inject one memory-store write failure into the next model response.
+    /// Available only to route tests compiled with `test-support`.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn fail_next_write_for_tests(&self) -> bool {
+        match self {
+            Self::Memory(store) => {
+                store.fail_next_write_for_tests();
+                true
+            }
+            Self::Postgres(_) => false,
+        }
+    }
+
+    async fn mark_tainted(
+        &self,
+        tenant_id: &str,
+        mandate_id: &str,
+        source: TaskTaintSource,
+        at: DateTime<Utc>,
+    ) -> Result<TaskTaint, PortError> {
+        match self {
+            Self::Memory(store) => store.mark_tainted(tenant_id, mandate_id, source, at).await,
+            Self::Postgres(store) => store.mark_tainted(tenant_id, mandate_id, source, at).await,
+        }
+    }
+
+    async fn get_taint(
+        &self,
+        tenant_id: &str,
+        mandate_id: &str,
+    ) -> Result<Option<TaskTaint>, PortError> {
+        match self {
+            Self::Memory(store) => store.get_taint(tenant_id, mandate_id).await,
+            Self::Postgres(store) => store.get_taint(tenant_id, mandate_id).await,
+        }
+    }
+}
+
 /// Runtime reference selection. Persistent resolution is enabled only with
 /// both Postgres and the explicitly configured encrypted vault.
 pub enum ReferenceBackend {
@@ -1065,6 +1126,7 @@ pub struct Dataplane {
     relaxed: Vec<crate::relaxations::Relaxation>,
     resolver: ReferenceBackend,
     contact_preferences: ContactPreferenceBackend,
+    task_taint: TaskTaintBackend,
     authority_updates: Option<SignedAuthorityUpdates>,
     reference_destination_updates: Option<ReferenceDestinationUpdates>,
     forwarder: Arc<crate::forward::HttpForwarder>,
@@ -1089,6 +1151,20 @@ struct SignedAuthorityUpdates {
 }
 
 impl Dataplane {
+    /// Inject one taint-store read failure for API route tests.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn fail_next_task_taint_read_for_tests(&self) -> bool {
+        self.task_taint.fail_next_read_for_tests()
+    }
+
+    /// Inject one taint-store write failure for API route tests.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn fail_next_task_taint_write_for_tests(&self) -> bool {
+        self.task_taint.fail_next_write_for_tests()
+    }
+
     /// Builds the agent surfaces. Without `insecure_dev`, refuses the
     /// development stand-ins (memory stores, an unreadable kernel clock).
     #[allow(clippy::too_many_lines)] // one linear wiring of every agent surface
@@ -1178,6 +1254,10 @@ impl Dataplane {
                 .map_err(|error| format!("contact preferences: {}", error.message))?,
             ),
         };
+        let task_taint = match pool {
+            Some(pool) => TaskTaintBackend::Postgres(pool.task_taint_store()),
+            None => TaskTaintBackend::Memory(kavach_storage::MemoryTaskTaintStore::default()),
+        };
         let forwarder = build_forwarder(config, &tools)?;
         let model_proxy = build_model_proxy(config)?;
         let broker = build_broker(config, &tools, &mandate_kid, insecure_dev, &sources).await?;
@@ -1236,6 +1316,7 @@ impl Dataplane {
             broker: Arc::new(broker),
             resolver,
             contact_preferences,
+            task_taint,
             authority_updates,
             reference_destination_updates,
             forwarder: Arc::new(forwarder),
@@ -1362,6 +1443,46 @@ impl Dataplane {
         &self.mandates
     }
 
+    /// Resolve taint only for the active mandate held by this agent. The
+    /// mandate chain is verified server-side, and any ancestor taint applies
+    /// to a delegated child task.
+    pub async fn task_tainted_for_agent(
+        &self,
+        agent_id: &str,
+        mandate_id: &str,
+    ) -> Result<bool, PortError> {
+        let verified = match self.mandates.verify(&self.tenant, mandate_id).await {
+            Ok(verified) => verified,
+            Err(error) if error.class == ErrorClass::Unavailable => return Err(error),
+            Err(_) => return Ok(false),
+        };
+        if verified.holders.last().map(String::as_str) != Some(agent_id) {
+            return Ok(false);
+        }
+        for task_id in verified.ids {
+            if self
+                .task_taint
+                .get_taint(&self.tenant, &task_id)
+                .await?
+                .is_some()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    async fn mark_task_tainted(
+        &self,
+        mandate_id: &str,
+        source: TaskTaintSource,
+        at: DateTime<Utc>,
+    ) -> Result<TaskTaint, PortError> {
+        self.task_taint
+            .mark_tainted(&self.tenant, mandate_id, source, at)
+            .await
+    }
+
     /// The development clock, when the stack runs with one.
     pub fn dev_clock(&self) -> Option<&Arc<crate::dev_clock::DevClock>> {
         self.dev_clock.as_ref()
@@ -1386,6 +1507,33 @@ async fn tenant_scoped_human_review_record<S: AgentEvidenceStore>(
         return Ok(None);
     }
     Ok(Some(record))
+}
+
+#[cfg(test)]
+mod task_taint_failure_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unavailable_taint_lookup_refuses_before_authorization_can_continue() {
+        let result = require_task_taint(async {
+            Err(PortError::unavailable("injected task-taint read failure"))
+        })
+        .await;
+
+        let error = result.expect_err("unavailable task state must fail closed");
+        assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn failed_taint_write_never_returns_model_content() {
+        let result = content_after_taint_persisted("synthetic model completion", async {
+            Err(PortError::unavailable("injected task-taint write failure"))
+        })
+        .await;
+
+        let error = result.expect_err("content must remain unavailable without persisted taint");
+        assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
 }
 
 #[cfg(test)]
@@ -2101,6 +2249,34 @@ async fn load_mandate_config(
 /// Agent and SoR refusals are RFC 9457 problems (`crate::problem`).
 type Refusal = crate::problem::Problem;
 
+/// Do not start an authorization/effect path when the server-side task risk
+/// projection cannot be read.
+async fn require_task_taint<F>(lookup: F) -> Result<bool, Refusal>
+where
+    F: Future<Output = Result<bool, PortError>>,
+{
+    lookup.await.map_err(|_| {
+        crate::problem::Problem::for_status(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "task risk state is unavailable",
+        )
+    })
+}
+
+/// Do not expose model content until its monotonic taint write has completed.
+async fn content_after_taint_persisted<T, F>(content: T, persist: F) -> Result<T, Refusal>
+where
+    F: Future<Output = Result<TaskTaint, PortError>>,
+{
+    persist.await.map_err(|_| {
+        crate::problem::Problem::for_status(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "task risk state is unavailable",
+        )
+    })?;
+    Ok(content)
+}
+
 /// A refusal with the code that goes with its status.
 fn refuse(status: StatusCode, error: impl Into<String>) -> Refusal {
     crate::problem::Problem::for_status(status, error)
@@ -2218,9 +2394,11 @@ pub async fn authorize(
             },
         )
         .map_err(refuse_tool)?;
+    let task_tainted =
+        require_task_taint(dp.task_tainted_for_agent(&agent.agent_id, &call.mandate_id)).await?;
     let decided = dp
         .core
-        .authorize(&agent, &call, Mode::Precheck)
+        .authorize_with_task_taint(&agent, &call, Mode::Precheck, task_tainted)
         .await
         .map_err(|e| refuse(StatusCode::BAD_REQUEST, e.message))?;
     Ok(Json(AuthorizeResponse {
@@ -2658,6 +2836,9 @@ pub async fn tool_call(
             return Err(refuse_tool(refusal));
         }
     };
+    let task_tainted =
+        require_task_taint(dp.task_tainted_for_agent(&agent.agent_id, &checked_call.mandate_id))
+            .await?;
     let release = consume_release(&state, dp, &agent, &request, &checked_call).await;
     if release.is_none() {
         // Do not key an unapproved HUMAN_REVIEW retry by execution id.
@@ -2696,6 +2877,7 @@ pub async fn tool_call(
             forwarder: &*dp.forwarder,
             gateway_held: None,
             approval_release: approval_release.as_ref(),
+            task_tainted,
             observer: task_state.metrics(),
         };
         execute(&deps, &task_agent, &task_tool, request).await
@@ -2901,6 +3083,8 @@ async fn governed_model_chat(
         .tools()
         .check(&tool, tool_request)
         .map_err(refuse_tool)?;
+    let task_tainted =
+        require_task_taint(dp.task_tainted_for_agent(&agent.agent_id, &call.mandate_id)).await?;
     let evidence_role = match role {
         crate::model_proxy::ModelRole::Collections => {
             kavach_ports::chain_record::ModelInvocationRole::Collections
@@ -2911,7 +3095,13 @@ async fn governed_model_chat(
     };
     let invocation = dp
         .core
-        .authorize_model_invocation(&agent, &call, evidence_role, &model_digest)
+        .authorize_model_invocation_with_task_taint(
+            &agent,
+            &call,
+            evidence_role,
+            &model_digest,
+            task_tainted,
+        )
         .await
         .map_err(|_| {
             crate::problem::Problem::for_status(
@@ -2944,7 +3134,7 @@ async fn complete_governed_model(
 ) -> Result<Json<serde_json::Value>, Refusal> {
     let started = Instant::now();
     let upstream_request = request.chat_request();
-    let (status, response_digest, response) = match proxy
+    let (status, response_digest, mut response) = match proxy
         .chat_pinned(
             role,
             &invocation.record.payload.model_digest,
@@ -2998,6 +3188,32 @@ async fn complete_governed_model(
                 "model outcome evidence is unavailable",
             )
         })?;
+
+    if status == kavach_ports::chain_record::ModelOutcomeStatus::Completed && response.is_some() {
+        let Some(tainted_at) = dp.core.trusted_now() else {
+            return Err(crate::problem::Problem::for_status(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "trusted time is unavailable",
+            ));
+        };
+        let Some(response_value) = response.take() else {
+            return Err(crate::problem::Problem::for_status(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "task risk state is unavailable",
+            ));
+        };
+        response = Some(
+            content_after_taint_persisted(
+                response_value,
+                dp.mark_task_tainted(
+                    &invocation.record.payload.mandate_id,
+                    TaskTaintSource::GovernedModelOutput,
+                    tainted_at,
+                ),
+            )
+            .await?,
+        );
+    }
 
     match (status, response) {
         (kavach_ports::chain_record::ModelOutcomeStatus::Completed, Some(response)) => {
