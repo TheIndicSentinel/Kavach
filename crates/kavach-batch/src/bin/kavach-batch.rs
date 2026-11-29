@@ -70,12 +70,12 @@ enum Command {
         #[arg(long, env = "KAVACH_TENANT_ID", default_value = "default")]
         tenant_id: String,
 
-        #[arg(long, env = "KAVACH_DATABASE_URL")]
+        #[arg(long, env = "KAVACH_DATABASE_URL", hide_env_values = true)]
         database_url: Option<String>,
 
         /// Owner role that runs migrations first. Without it, batch never
         /// migrates (kavach-api owns the schema).
-        #[arg(long, env = "KAVACH_MIGRATION_DATABASE_URL")]
+        #[arg(long, env = "KAVACH_MIGRATION_DATABASE_URL", hide_env_values = true)]
         migration_database_url: Option<String>,
 
         /// Extra CA certificates (PEM) trusted for the Postgres server's

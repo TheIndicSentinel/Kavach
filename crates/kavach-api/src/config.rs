@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone)]
+/// Not `Debug`: it holds the HMAC secret and database URLs with their
+/// passwords. Log fields one by one, a URL through
+/// [`crate::hardening::shown_database_url`].
+#[derive(Clone)]
 #[allow(clippy::struct_excessive_bools)] // independent startup switches, not a state
 pub struct ApiConfig {
     pub pack_path: PathBuf,
@@ -215,10 +218,27 @@ pub enum AccessControlKind {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum EvidenceStoreKind {
     Memory,
     Postgres { database_url: String },
+}
+
+/// The URL carries the password: `Debug` shows only
+/// [`crate::hardening::shown_database_url`].
+impl std::fmt::Debug for EvidenceStoreKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Memory => f.write_str("Memory"),
+            Self::Postgres { database_url } => f
+                .debug_struct("Postgres")
+                .field(
+                    "database",
+                    &crate::hardening::shown_database_url(database_url),
+                )
+                .finish(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -268,6 +288,19 @@ impl ApiConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evidence_store_debug_shows_no_database_credentials() {
+        let kind = EvidenceStoreKind::Postgres {
+            database_url: "postgres://kavach_runtime:s3cret-pw@db:5432/kavach?sslmode=require"
+                .into(),
+        };
+        assert_eq!(
+            format!("{kind:?}"),
+            r#"Postgres { database: "postgres://db:5432/kavach" }"#
+        );
+        assert_eq!(format!("{:?}", EvidenceStoreKind::Memory), "Memory");
+    }
 
     #[test]
     fn a_short_hmac_secret_is_refused_at_load() {
