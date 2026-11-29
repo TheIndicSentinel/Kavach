@@ -259,7 +259,6 @@ fn api_config(
             dev_clock: None,
             hsm: None,
         }),
-        credit_checkpoint: None,
     }
 }
 

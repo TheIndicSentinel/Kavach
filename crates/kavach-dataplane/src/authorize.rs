@@ -858,8 +858,18 @@ impl<V: MandateVerifier, S: AgentEvidenceStore + AgentStateStore> AuthorizeCore<
                             chain,
                         ),
                         Ok(state) => {
-                            let (mut decision, mut reasons) = self
-                                .decide(agent, state, action, call, &verified.mandate, &assessment)
+                            // No approval release lifts a model call: one
+                            // evaluation, no AUTHZ-01 re-run.
+                            let (mut decision, mut reasons, _) = self
+                                .decide(
+                                    agent,
+                                    state,
+                                    action,
+                                    call,
+                                    &verified.mandate,
+                                    &assessment,
+                                    false,
+                                )
                                 .await;
                             if !self.verifier.passport_allows_action(
                                 tenant,
