@@ -88,7 +88,7 @@ async fn start(root: &Path, url: &str, pack: &str) -> Result<Arc<AppState>, Stri
 async fn audit_actions(state: &AppState) -> Vec<String> {
     state
         .admin()
-        .list_audit("default", 50)
+        .list_audit(state.tenant_id(), 50)
         .await
         .unwrap()
         .into_iter()
@@ -1016,7 +1016,7 @@ async fn the_superadmin_bootstrap_applies_once_at_startup() {
     assert!(subjects.contains(&"alice") && subjects.contains(&"bob"));
     let flagged: Vec<_> = state
         .admin()
-        .list_audit("default", 50)
+        .list_audit("bank-a", 50)
         .await
         .unwrap()
         .into_iter()
@@ -1200,11 +1200,10 @@ async fn the_role_endpoints_show_only_their_tenant_and_refuse_an_unaudited_expor
             .filter(|a| *a == kavach_api::roles_api::ACCESS_REVIEW_AUDIT_ACTION)
             .count()
     };
-    assert_eq!(
-        exported(a.clone()).await,
-        2,
-        "the audit log is shared; one export each"
-    );
+    // ADR-014 §2.3: the audit log is tenant scoped, so each bank sees only
+    // its own export.
+    assert_eq!(exported(a.clone()).await, 1, "bank-a sees its own export");
+    assert_eq!(exported(b.clone()).await, 1, "bank-b sees its own export");
 
     let pool = sqlx::PgPool::connect(&owner).await.unwrap();
     sqlx::query("REVOKE INSERT ON admin_audit_log FROM kavach_runtime")
@@ -1216,7 +1215,7 @@ async fn the_role_endpoints_show_only_their_tenant_and_refuse_an_unaudited_expor
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     let (status, _) = call(&app, "GET", "/v1/principals", &reader, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(exported(a).await, 2);
+    assert_eq!(exported(a).await, 1);
 }
 
 /// P0.8 (TEN-01): on Postgres, change requests, their decisions and their
