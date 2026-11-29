@@ -198,7 +198,7 @@ pub async fn run_decision_event_export(
             }
         }
         let report = verifier.finish()?;
-        if report.events_checked as i64 != head.0 || report.head_hash != head.1 {
+        if i64::try_from(report.events_checked).ok() != Some(head.0) || report.head_hash != head.1 {
             return Err(DecisionEventExportError::HeadMismatch);
         }
         writer.flush()?;

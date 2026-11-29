@@ -789,7 +789,7 @@ impl CheckpointStore for EvidenceBackend {
 /// Builds the writer for a Postgres credit-only deployment. It deliberately
 /// uses the same tenant-scoped evidence adapter, trusted clock and checkpoint
 /// chain as the writer enabled alongside the agent surfaces.
-pub async fn build_credit_checkpointer(
+pub fn build_credit_checkpointer(
     config: &CreditCheckpointConfig,
     pool: &StoragePool,
     tenant_id: &str,

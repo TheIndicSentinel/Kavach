@@ -304,7 +304,6 @@ impl AppState {
                     &config.roles.tenant_id,
                     config.insecure_dev,
                 )
-                .await
                 .map_err(|e| ApiError::Internal(format!("credit checkpoint writer: {e}")))?,
             ),
             (None, _, _) => None,
