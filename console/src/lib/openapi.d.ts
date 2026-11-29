@@ -2943,6 +2943,7 @@ export interface operations {
             415: components["responses"]["UnsupportedMediaType"];
             500: components["responses"]["Internal"];
             501: components["responses"]["NotForwardable"];
+            503: components["responses"]["Unavailable"];
         };
     };
     invokeGovernedModel: {
