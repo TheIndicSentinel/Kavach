@@ -53,6 +53,24 @@ services:
       timeout: 5s
       retries: 10
 
+  # Postgres credit-only deployments sign checkpoints over the credit chain
+  # with a dedicated key. This one-shot service creates it once, as the image
+  # user with owner-only permissions, in a named volume the API mounts
+  # read-only. Bring your own key or HSM for production (docs/INSTALL.md).
+  checkpoint-key-init:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    entrypoint: ["bash", "-c"]
+    command:
+      - >-
+        kavach-keys public-key --dir /var/lib/kavach/checkpoint-keys --kid "$$KAVACH_CHECKPOINT_KEY_ID" >/dev/null 2>&1
+        || kavach-keys generate --dir /var/lib/kavach/checkpoint-keys --kid "$$KAVACH_CHECKPOINT_KEY_ID"
+    environment:
+      KAVACH_CHECKPOINT_KEY_ID: ${KAVACH_CHECKPOINT_KEY_ID:-kavach-checkpoint-1}
+    volumes:
+      - kavach-pilot-checkpoint-keys:/var/lib/kavach/checkpoint-keys
+
   kavach-api:
     build:
       context: ..
@@ -63,6 +81,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      checkpoint-key-init:
+        condition: service_completed_successfully
     environment:
       # Owner role migrates; the API serves as the least-privilege runtime role.
       KAVACH_MIGRATION_DATABASE_URL: postgres://${POSTGRES_USER:-kavach}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-kavach}
@@ -74,9 +94,12 @@ services:
       KAVACH_OIDC_JWKS_FILE: /etc/kavach/jwks.json
       KAVACH_OIDC_GROUPS_CLAIM: ${KAVACH_OIDC_GROUPS_CLAIM:-groups}
       KAVACH_DATABASE_CA: /etc/kavach-db/ca.pem
+      KAVACH_CHECKPOINT_KEYS_DIR: /var/lib/kavach/checkpoint-keys
+      KAVACH_CHECKPOINT_KEY_ID: ${KAVACH_CHECKPOINT_KEY_ID:-kavach-checkpoint-1}
     volumes:
       - ${KAVACH_PILOT_CONFIG_DIR:-./pilot-config}:/etc/kavach:ro
       - ${KAVACH_PILOT_DB_TLS_DIR:-./pilot-db-tls}/ca.pem:/etc/kavach-db/ca.pem:ro
+      - kavach-pilot-checkpoint-keys:/var/lib/kavach/checkpoint-keys:ro
     ports:
       - "${KAVACH_BIND_ADDRESS:-127.0.0.1}:${KAVACH_HTTP_PORT:-8080}:8080"
       - "${KAVACH_BIND_ADDRESS:-127.0.0.1}:${KAVACH_GRPC_PORT:-50051}:50051"
@@ -118,4 +141,5 @@ services:
 
 volumes:
   kavach-pilot-pg:
+  kavach-pilot-checkpoint-keys:
   pilot-batch-out:
