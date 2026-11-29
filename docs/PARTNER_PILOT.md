@@ -76,8 +76,11 @@ mkdir -p deploy/pilot-config
 scripts/pilot-db-tls.sh                   # Postgres TLS (or use your bank's PKI, below)
 docker compose -f deploy/docker-compose.pilot.yml up --build -d
 # First start creates the credit checkpoint signing key in the volume
-# kavach-pilot-checkpoint-keys (service checkpoint-key-init); keep that volume
-# with your backups. Its public key, for verifiers:
+# kavach-pilot-checkpoint-keys (service checkpoint-key-init) and prints its key
+# id and public key for your verifiers' trusted keys. Back up that volume: if
+# it is lost, the next start creates a new key (set a new
+# KAVACH_CHECKPOINT_KEY_ID first so verifiers can tell the keys apart), and old
+# checkpoints verify only if the old public key was kept. To print it again:
 docker compose -f deploy/docker-compose.pilot.yml run --rm --entrypoint kavach-keys \
   checkpoint-key-init public-key --dir /var/lib/kavach/checkpoint-keys --kid kavach-checkpoint-1
 
