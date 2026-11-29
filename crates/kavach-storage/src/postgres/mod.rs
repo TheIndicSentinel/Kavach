@@ -32,7 +32,7 @@ pub use authority_updates::{
 pub use change_requests::PostgresChangeStore;
 pub use consent_preferences::{PostgresConsentSource, PostgresContactPreferenceSource};
 
-pub use evidence::PostgresEvidenceStore;
+pub use evidence::{DecisionEventSnapshot, PostgresEvidenceStore};
 pub use export::EvidenceSnapshot;
 pub use human_review::PostgresReviewApprovalStore;
 pub use incidents::PostgresIncidentStore;
@@ -146,6 +146,10 @@ impl StoragePool {
 
     pub fn agent_evidence_store(&self) -> PostgresAgentEvidenceStore {
         PostgresAgentEvidenceStore::new(self.pool.clone())
+    }
+
+    pub fn agent_evidence_store_for_tenant(&self, tenant_id: &str) -> PostgresAgentEvidenceStore {
+        PostgresAgentEvidenceStore::new_for_tenant(self.pool.clone(), tenant_id)
     }
 
     pub fn mandate_store(&self) -> PostgresMandateStore {

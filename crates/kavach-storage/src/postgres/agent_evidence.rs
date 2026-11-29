@@ -57,6 +57,7 @@ fn decision_str(decision: Decision) -> String {
 #[derive(Clone)]
 pub struct PostgresAgentEvidenceStore {
     pool: PgPool,
+    credit_checkpoints: super::evidence::PostgresEvidenceStore,
 }
 
 type Existing = (AgentDecisionRecord, RequestBinding);
@@ -88,7 +89,9 @@ pub(super) fn row_to_chain_record(row: &sqlx::postgres::PgRow) -> Result<ChainRe
 fn row_to_revocation(row: &sqlx::postgres::PgRow) -> Result<RevocationRecord, PortError> {
     match row_to_chain_record(row)? {
         ChainRecord::Revocation(record) => Ok(record),
-        ChainRecord::Decision(_) | ChainRecord::AgentState(_) => Err(PortError::invalid(
+        ChainRecord::Decision(_)
+        | ChainRecord::AgentState(_)
+        | ChainRecord::EvidenceTransition(_) => Err(PortError::invalid(
             "a revocation row holds another kind of payload",
         )),
     }
@@ -97,7 +100,9 @@ fn row_to_revocation(row: &sqlx::postgres::PgRow) -> Result<RevocationRecord, Po
 fn row_to_state_record(row: &sqlx::postgres::PgRow) -> Result<AgentStateRecord, PortError> {
     match row_to_chain_record(row)? {
         ChainRecord::AgentState(record) => Ok(record),
-        ChainRecord::Decision(_) | ChainRecord::Revocation(_) => Err(PortError::invalid(
+        ChainRecord::Decision(_)
+        | ChainRecord::Revocation(_)
+        | ChainRecord::EvidenceTransition(_) => Err(PortError::invalid(
             "an agent-state row holds another kind of payload",
         )),
     }
@@ -197,7 +202,18 @@ async fn find<'e>(
 impl PostgresAgentEvidenceStore {
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self::new_for_tenant(pool, "default")
+    }
+
+    #[must_use]
+    pub fn new_for_tenant(pool: PgPool, tenant_id: &str) -> Self {
+        Self {
+            credit_checkpoints: super::evidence::PostgresEvidenceStore::new_for_tenant(
+                pool.clone(),
+                tenant_id,
+            ),
+            pool,
+        }
     }
 
     /// Locks the partition head and returns it. One round trip on every
@@ -987,6 +1003,9 @@ fn row_to_checkpoint(row: &sqlx::postgres::PgRow) -> Result<Checkpoint, PortErro
 /// writers run.
 impl CheckpointStore for PostgresAgentEvidenceStore {
     async fn head(&self, scope: Scope<'_>) -> Result<Option<(i64, String)>, PortError> {
+        if scope.chain == kavach_ports::checkpoint::CHAIN_DECISION_EVENTS {
+            return self.credit_checkpoints.head(scope).await;
+        }
         if scope.chain != CHAIN_AGENT_DECISIONS {
             return Ok(None);
         }
@@ -1007,6 +1026,9 @@ impl CheckpointStore for PostgresAgentEvidenceStore {
     }
 
     async fn latest(&self, scope: Scope<'_>) -> Result<Option<Checkpoint>, PortError> {
+        if scope.chain == kavach_ports::checkpoint::CHAIN_DECISION_EVENTS {
+            return self.credit_checkpoints.latest(scope).await;
+        }
         let row = sqlx::query(
             "SELECT payload, hash, sig FROM evidence_checkpoints \
             WHERE tenant_id = $1 AND partition_id = $2 AND chain = $3 \
@@ -1022,8 +1044,16 @@ impl CheckpointStore for PostgresAgentEvidenceStore {
     }
 
     async fn append(&self, checkpoint: &Checkpoint) -> Result<Appended, PortError> {
+        if checkpoint.payload.chain == kavach_ports::checkpoint::CHAIN_DECISION_EVENTS {
+            return self.credit_checkpoints.append(checkpoint).await;
+        }
         check_storable(checkpoint)?;
         let p = &checkpoint.payload;
+        if p.chain != CHAIN_AGENT_DECISIONS {
+            return Err(PortError::rejected(
+                "agent evidence store accepts only agent decision checkpoints",
+            ));
+        }
         let record_hash: Option<String> = sqlx::query_scalar(
             "SELECT hash FROM agent_decisions \
             WHERE tenant_id = $1 AND partition_id = $2 AND seq = $3",
@@ -1080,6 +1110,9 @@ impl CheckpointStore for PostgresAgentEvidenceStore {
         after_seq: i64,
         limit: u32,
     ) -> Result<Vec<Checkpoint>, PortError> {
+        if scope.chain == kavach_ports::checkpoint::CHAIN_DECISION_EVENTS {
+            return self.credit_checkpoints.list(scope, after_seq, limit).await;
+        }
         let rows = sqlx::query(
             "SELECT payload, hash, sig FROM evidence_checkpoints \
             WHERE tenant_id = $1 AND partition_id = $2 AND chain = $3 AND seq > $4 \

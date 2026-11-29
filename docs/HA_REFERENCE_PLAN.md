@@ -37,6 +37,8 @@ The traffic switch is manual between the two addresses. Check `/ready` with an o
 
 The replica deployment gate remains closed until CI has successfully run the acceptance harness. To run it locally, use `scripts/test-ha-compose-acceptance.sh`; it requires Docker Compose, Rust, OpenSSL, and curl. It builds and starts a separate temporary stack and removes its uniquely named volume on exit. The API container image is built by Compose. To validate only the merged configuration without starting containers:
 
+**Owner-directed hold (2026-11-20):** the containerized failover acceptance is on hold because the local Docker daemon is unavailable and CI cannot currently be queried from this environment. The owner previously asked to skip Docker work for now. Keep the replica deployment gate closed; resume only when the owner requests Docker acceptance or supplies a successful CI result. Local PostgreSQL fault tests and Compose configuration validation remain runnable and do not clear this gate.
+
 ```bash
 POSTGRES_PASSWORD=compose-check \
 KAVACH_RUNTIME_DB_PASSWORD=compose-check \
@@ -58,6 +60,8 @@ docker compose -f deploy/docker-compose.pilot.yml \
 - **Focused HA failover suite:** all three tests passed on 2026-11-19 in 26.40 seconds against the temporary Postgres cluster after bounded standby claim retries were added.
 - **Shared Postgres outage, restart, and process rejoin:** passed using `scripts/test-ha-postgres-outage.sh` on a dedicated disposable cluster. The active fenced itself 9.990 seconds after the server stopped. The standby stayed standby during the outage, then promoted after Postgres restarted. A restarted API rejoined as standby, promoted after the recovered active stopped, advanced the epoch to 3, and wrote successfully; both older holders' writes were rejected. The test completed in 27.68 seconds. The harness verifies a test-only marker and exact data-directory match, is included in CI, and removes its temporary cluster on exit.
 - **Gated Compose reference:** merged pilot and HA overlay configuration passed `docker compose config --quiet` on 2026-11-19. This validates service/profile/port composition only; no containers or replicas were started.
+- **Readiness follow-up (2026-11-20):** the merged overlay configuration again passed `docker compose config --quiet`. The promotion acceptance was not run locally because the Docker CLI cannot connect to a Docker daemon; GitHub Actions status could not be fetched because this environment could not connect to `api.github.com`. The replica deployment gate therefore remains closed pending a confirmed successful CI run of `scripts/test-ha-compose-acceptance.sh`.
+- **Shared Postgres outage, restart, and process rejoin follow-up (2026-11-20):** `scripts/test-ha-postgres-outage.sh` passed against its dedicated disposable PostgreSQL cluster (1 test, 0 failures). The active API self-fenced 10.009 seconds after PostgreSQL stopped; recovery and rejoin assertions passed. This run also caught two non-exhaustive Postgres evidence-row conversions after ADR-005 M2.1 introduced `EvidenceTransition`; both now reject that record type as an invalid payload in revocation/state rows. `cargo fmt --all -- --check` and `cargo check -p kavach-storage -p kavach-api --all-targets` passed. This local fault test does not qualify the reference-machine benchmark or the Compose deployment gate.
 
 ## First slice verification
 

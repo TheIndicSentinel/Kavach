@@ -52,7 +52,7 @@ struct AgentArgs {
     )]
     evidence_key_id: String,
     /// Directory with the checkpoint signing key (signs evidence checkpoints
-    /// only). Required with the agent surfaces.
+    /// only). Required with Postgres agent surfaces or in credit-only mode.
     #[arg(long, env = "KAVACH_CHECKPOINT_KEYS_DIR")]
     checkpoint_keys_dir: Option<PathBuf>,
     #[arg(
@@ -187,7 +187,45 @@ struct AgentArgs {
     hsm_timeout_ms: u64,
 }
 
+/// The refusal for a Postgres credit-only start without a checkpoint key:
+/// it names every way to provide one.
+const MISSING_CREDIT_CHECKPOINT_KEY: &str = "credit checkpoints need a signing key: run the checkpoint-key-init service (pilot compose), set --checkpoint-keys-dir / KAVACH_CHECKPOINT_KEYS_DIR, or hold it in an HSM with --hsm-keys checkpoint";
+
 impl AgentArgs {
+    fn credit_checkpoint_config(
+        &self,
+        postgres: bool,
+    ) -> Result<Option<kavach_api::dataplane::CreditCheckpointConfig>, String> {
+        if !postgres || self.agent_oidc_audience.is_some() {
+            return Ok(None);
+        }
+        let hsm = self.hsm_config()?;
+        if let Some(hsm) = &hsm {
+            if hsm.roles.iter().any(|role| *role != HsmRole::Checkpoint) {
+                return Err(
+                    "credit-only deployments may use --hsm-keys checkpoint only; other HSM roles require agent surfaces".into(),
+                );
+            }
+        }
+        let keys_dir = match &self.checkpoint_keys_dir {
+            Some(dir) => dir.clone(),
+            None if hsm
+                .as_ref()
+                .is_some_and(|h| h.roles.contains(&HsmRole::Checkpoint)) =>
+            {
+                PathBuf::new()
+            }
+            None => return Err(MISSING_CREDIT_CHECKPOINT_KEY.into()),
+        };
+        Ok(Some(kavach_api::dataplane::CreditCheckpointConfig {
+            keys_dir,
+            key_id: self.checkpoint_key_id.clone(),
+            interval_seconds: self.checkpoint_interval_seconds,
+            stall_seconds: self.checkpoint_stall_seconds,
+            hsm,
+        }))
+    }
+
     fn into_config(
         self,
         operator: Option<&OidcConfig>,
@@ -800,6 +838,10 @@ impl Cli {
                 EvidenceStoreKind::Postgres { database_url }
             }
         };
+        let credit_checkpoint = self.agents.credit_checkpoint_config(matches!(
+            &evidence_store,
+            EvidenceStoreKind::Postgres { .. }
+        ))?;
 
         let mode = match self.access_control {
             AccessControlArg::None => AccessControlMode::None,
@@ -856,6 +898,7 @@ impl Cli {
             database_tls: kavach_api::DatabaseTls::new(self.insecure_dev, self.database_ca),
             database_pool_size: self.database_pool_size,
             dataplane,
+            credit_checkpoint,
             require_hardening: self.require_hardening,
             review_snapshot_key_file: self.review_snapshot_key_file,
             review_snapshot_key_id: self.review_snapshot_key_id,
@@ -889,6 +932,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let agent_only = cli.agents.agent_only;
     let invalid = |msg: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg);
     let limits = cli.listener_limits().map_err(invalid)?;
+    refuse_without_credit_checkpoint_key(&cli);
     let (config, console_login) = cli.into_config().map_err(invalid)?;
     if ha_active_passive && !matches!(&config.evidence_store, EvidenceStoreKind::Postgres { .. }) {
         return Err(invalid("--ha-active-passive requires Postgres storage".into()).into());
@@ -1073,7 +1117,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     }
 
-    shutdown::stop_and_checkpoint(servers.as_mut(), &stop_tx, grace, stopping.dataplane()).await?;
+    shutdown::stop_and_checkpoint_with_credit(
+        servers.as_mut(),
+        &stop_tx,
+        grace,
+        stopping.dataplane(),
+        stopping
+            .credit_checkpointer()
+            .filter(|_| stopping.dataplane().is_none()),
+    )
+    .await?;
     if lease_task_ended.is_some() {
         return Err(std::io::Error::other(
             "HA lease task ended before shutdown; restart as standby",
@@ -1081,6 +1134,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .into());
     }
     Ok(())
+}
+
+/// A Postgres credit-only start without a checkpoint key is a configuration
+/// refusal (`EX_CONFIG`) that names the fix; other configuration errors are
+/// reported by `into_config` as before.
+fn refuse_without_credit_checkpoint_key(cli: &Cli) {
+    let postgres = matches!(cli.evidence_store, EvidenceStoreArg::Postgres);
+    if cli
+        .agents
+        .credit_checkpoint_config(postgres)
+        .err()
+        .as_deref()
+        == Some(MISSING_CREDIT_CHECKPOINT_KEY)
+    {
+        eprintln!("kavach-api: {MISSING_CREDIT_CHECKPOINT_KEY}");
+        std::process::exit(kavach_api::hardening::EXIT_REFUSED);
+    }
 }
 
 /// Prints every violation and exits with `EX_CONFIG`; returns when there is
@@ -1235,6 +1305,57 @@ mod review_snapshot_cli_tests {
         for value in ["", "no-separator", "=path", "id="] {
             assert!(parse_review_snapshot_previous_key(value).is_err());
         }
+    }
+
+    #[test]
+    fn postgres_credit_only_requires_a_checkpoint_key() {
+        let cli =
+            Cli::try_parse_from(["kavach-api", "--pack", "pack.yaml", "--model", "model.yaml"])
+                .expect("parse defaults");
+        assert_eq!(
+            cli.agents.credit_checkpoint_config(true).unwrap_err(),
+            MISSING_CREDIT_CHECKPOINT_KEY
+        );
+
+        let cli = Cli::try_parse_from([
+            "kavach-api",
+            "--pack",
+            "pack.yaml",
+            "--model",
+            "model.yaml",
+            "--checkpoint-keys-dir",
+            "/keys/checkpoint",
+        ])
+        .expect("parse checkpoint config");
+        let checkpoint = cli
+            .agents
+            .credit_checkpoint_config(true)
+            .expect("valid config")
+            .expect("credit-only writer");
+        assert_eq!(checkpoint.keys_dir, PathBuf::from("/keys/checkpoint"));
+        assert_eq!(checkpoint.key_id, "kavach-checkpoint-1");
+    }
+
+    #[test]
+    fn standalone_checkpoint_is_not_added_for_memory_or_agent_deployments() {
+        let cli = Cli::try_parse_from([
+            "kavach-api",
+            "--pack",
+            "pack.yaml",
+            "--model",
+            "model.yaml",
+            "--checkpoint-keys-dir",
+            "/keys/checkpoint",
+            "--agent-oidc-audience",
+            "agents",
+        ])
+        .expect("parse agent config");
+        assert!(cli.agents.credit_checkpoint_config(true).unwrap().is_none());
+        assert!(cli
+            .agents
+            .credit_checkpoint_config(false)
+            .unwrap()
+            .is_none());
     }
 
     #[test]

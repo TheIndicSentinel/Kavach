@@ -139,6 +139,7 @@ fn api_config(project: &Project, clock: Option<Arc<DevClock>>) -> ApiConfig {
         database_tls: DatabaseTls::development(),
         database_pool_size: DEFAULT_POOL_SIZE,
         dataplane: Some(dataplane_config(project, clock)),
+        credit_checkpoint: None,
     }
 }
 

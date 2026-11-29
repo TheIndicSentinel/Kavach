@@ -152,6 +152,16 @@ pub struct ReferenceVaultConfig {
     pub previous_keys: Vec<(String, PathBuf)>,
 }
 
+/// Standalone credit-chain checkpointing for deployments without agent APIs.
+#[derive(Debug, Clone)]
+pub struct CreditCheckpointConfig {
+    pub keys_dir: PathBuf,
+    pub key_id: String,
+    pub interval_seconds: u64,
+    pub stall_seconds: u64,
+    pub hsm: Option<HsmConfig>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProvidersFile {
@@ -776,6 +786,46 @@ impl CheckpointStore for EvidenceBackend {
     }
 }
 
+/// Builds the writer for a Postgres credit-only deployment. It deliberately
+/// uses the same tenant-scoped evidence adapter, trusted clock and checkpoint
+/// chain as the writer enabled alongside the agent surfaces.
+pub fn build_credit_checkpointer(
+    config: &CreditCheckpointConfig,
+    pool: &StoragePool,
+    tenant_id: &str,
+    insecure_dev: bool,
+) -> Result<Arc<Checkpointer<EvidenceBackend>>, String> {
+    if !(1..=3600).contains(&config.interval_seconds)
+        || config.stall_seconds <= config.interval_seconds
+    {
+        return Err("the checkpoint interval must be 1 to 3600 seconds, and the stall threshold longer than the interval".into());
+    }
+    refuse_dev_key("checkpoint", &config.key_id, insecure_dev)?;
+    let sources = match &config.hsm {
+        Some(hsm) => KeySources::open(hsm, |_| config.key_id.clone(), insecure_dev)?,
+        None => KeySources::files(),
+    };
+    let signer = sources.evidence_signer(HsmRole::Checkpoint, &config.keys_dir, &config.key_id)?;
+    let clock = select_clock(insecure_dev)?;
+    let store = Arc::new(EvidenceBackend::Postgres(
+        pool.agent_evidence_store_for_tenant(tenant_id),
+    ));
+    Ok(Arc::new(Checkpointer::new_for_chain(
+        store,
+        signer,
+        Box::new(clock),
+        tenant_id,
+        0,
+        kavach_ports::checkpoint::CHAIN_DECISION_EVENTS,
+        CheckpointPolicy {
+            every: std::time::Duration::from_secs(config.interval_seconds),
+            stall_after: std::time::Duration::from_secs(config.stall_seconds),
+            ..CheckpointPolicy::default()
+        },
+        Instant::now(),
+    )))
+}
+
 /// Trusted time: the kernel clock, or — only with `--insecure-dev` — the
 /// system clock declared synced (development machines without NTP status).
 #[derive(Clone)]
@@ -973,6 +1023,7 @@ pub struct Dataplane {
     mandates: Arc<Mandates>,
     core: Arc<AuthorizeCore<Arc<Mandates>, EvidenceBackend>>,
     checkpointer: Arc<Checkpointer<EvidenceBackend>>,
+    credit_checkpointer: Arc<Checkpointer<EvidenceBackend>>,
     agents: Arc<OidcVerifier>,
     passports: BTreeSet<(String, String)>,
     tenant: String,
@@ -1029,7 +1080,7 @@ impl Dataplane {
         refuse_dev_key("credential", &config.credential_key_id, insecure_dev)?;
         let tools = Arc::new(load_tools(config, pack_signers, insecure_dev)?);
         let clock = dataplane_clock(config, insecure_dev)?;
-        let (store, replay, evidence) = select_stores(pool, insecure_dev)?;
+        let (store, replay, evidence) = select_stores(pool, insecure_dev, &config.tenant_id)?;
 
         let sources = open_key_sources(config, insecure_dev)?;
         let keys = sources.keys(HsmRole::Mandate, &config.mandate_keys_dir);
@@ -1113,6 +1164,15 @@ impl Dataplane {
             checkpoint_signer(config, &mandate_kid, &sources).await?,
             &clock,
             &authorize,
+            kavach_ports::checkpoint::CHAIN_AGENT_DECISIONS,
+        ));
+        let credit_checkpointer = Arc::new(build_checkpointer(
+            config,
+            &evidence,
+            checkpoint_signer(config, &mandate_kid, &sources).await?,
+            &clock,
+            &authorize,
+            kavach_ports::checkpoint::CHAIN_DECISION_EVENTS,
         ));
         let core = AuthorizeCore::new(
             Arc::clone(&mandates),
@@ -1137,6 +1197,7 @@ impl Dataplane {
             mandates,
             core: Arc::new(core),
             checkpointer,
+            credit_checkpointer,
             agents,
             passports,
             tenant: config.tenant_id.clone(),
@@ -1260,6 +1321,11 @@ impl Dataplane {
     /// The checkpoint writer's state (the background task ticks it).
     pub fn checkpointer(&self) -> &Arc<Checkpointer<EvidenceBackend>> {
         &self.checkpointer
+    }
+
+    /// The credit decision-event checkpoint writer's state.
+    pub fn credit_checkpointer(&self) -> &Arc<Checkpointer<EvidenceBackend>> {
+        &self.credit_checkpointer
     }
 
     pub fn mandates(&self) -> &Arc<Mandates> {
@@ -1654,13 +1720,15 @@ fn build_checkpointer(
     signer: Box<dyn EvidenceSigner>,
     clock: &ClockBackend,
     authorize: &AuthorizeConfig,
+    chain: &str,
 ) -> Checkpointer<EvidenceBackend> {
-    Checkpointer::new(
+    Checkpointer::new_for_chain(
         Arc::clone(evidence),
         signer,
         Box::new(clock.clone()),
         &authorize.tenant_id,
         authorize.partition_id,
+        chain,
         CheckpointPolicy {
             every: std::time::Duration::from_secs(config.checkpoint_interval_seconds),
             stall_after: std::time::Duration::from_secs(config.checkpoint_stall_seconds),
@@ -1868,12 +1936,13 @@ fn select_clock(insecure_dev: bool) -> Result<ClockBackend, String> {
 fn select_stores(
     pool: Option<&StoragePool>,
     insecure_dev: bool,
+    tenant_id: &str,
 ) -> Result<(MandateStoreBackend, ReplayBackend, EvidenceBackend), String> {
     Ok(match pool {
         Some(pool) => (
             MandateStoreBackend::Postgres(pool.mandate_store()),
             ReplayBackend::Postgres(pool.replay_guard()),
-            EvidenceBackend::Postgres(pool.agent_evidence_store()),
+            EvidenceBackend::Postgres(pool.agent_evidence_store_for_tenant(tenant_id)),
         ),
         None if insecure_dev => (
             MandateStoreBackend::Memory(InMemoryMandateStore::new()),
