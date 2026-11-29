@@ -40,7 +40,10 @@ BEGIN
     GRANT SELECT, INSERT ON authority_updates TO kavach_runtime;
     GRANT SELECT, INSERT, UPDATE ON consent_current TO kavach_runtime;
     GRANT SELECT, INSERT, UPDATE ON contact_preference_current TO kavach_runtime;
-    GRANT SELECT ON reference_destinations TO kavach_runtime;
+    -- 038's signed destination updates: insert plus column-scoped updates.
+    GRANT SELECT, INSERT ON reference_destinations TO kavach_runtime;
+    GRANT UPDATE (version, format_version, key_id, nonce, ciphertext, update_id,
+        source_occurred_at, updated_at) ON reference_destinations TO kavach_runtime;
     GRANT SELECT, INSERT ON agent_task_taint TO kavach_runtime;
 
     EXECUTE format('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA %I TO kavach_runtime',
