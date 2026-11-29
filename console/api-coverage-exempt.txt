@@ -11,6 +11,7 @@ GET /metrics Prometheus text format for Prometheus and Grafana (deploy/monitorin
 POST /v1/dev/clock Development stacks only (404 unless started with `kavach dev up --clock`); driven by the kavach CLI (dev, simulate, attack), never by an operator in the console.
 POST /v1/authorize Agent listener: an agent's pre-check, with an agent token; not on the operator listener the console talks to.
 POST /v1/tools/{tool} Agent listener: an agent's tool call through the gateway, with an agent token; not on the operator listener the console talks to.
+POST /v1/models/{role}/invoke Agent listener: an agent's mandate-governed call to its pinned model, with an agent token; not on the operator listener the console talks to.
 POST /v1/sor/events System-of-record listener (backend network only): signed events from the lender's systems; not on the operator listener the console talks to.
 POST /v1/sor/authority-updates System-of-record listener (backend network only): signed consent and contact-preference updates from the lender's systems; not on the operator listener the console talks to.
 POST /v1/sor/reference-destinations System-of-record listener (backend network only): signed encrypted contact destinations from the lender's systems; not on the operator listener the console talks to.
