@@ -828,6 +828,7 @@ async fn change_requests_use_the_configured_tenant() {
         database_tls: kavach_api::DatabaseTls::development(),
         database_pool_size: kavach_api::DEFAULT_POOL_SIZE,
         dataplane: None,
+        credit_checkpoint: None,
     };
     let state = Arc::new(AppState::from_config(&config).await.expect("state"));
     let app = router(state.clone());
