@@ -447,3 +447,102 @@ async fn migration_046_numbers_a_long_credit_chain_in_linear_time() {
         "migrations 046+ took {took:?} for {LEN} events"
     );
 }
+
+/// Whether each role-binding tenant key is validated (`convalidated`), for
+/// this test's own schema (test databases share one catalog).
+async fn role_binding_keys_validated(pool: &sqlx::PgPool) -> Vec<(String, bool)> {
+    sqlx::query_as(
+        "SELECT conname::text, convalidated FROM pg_constraint \
+         WHERE conrelid = 'role_bindings'::regclass \
+           AND conname IN ('role_bindings_granted_by_tenant_fk', \
+                           'role_bindings_ended_by_tenant_fk') \
+         ORDER BY conname",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// P1.5 follow-up: 052 left the role-binding tenant keys `NOT VALID` on a
+/// database holding bindings written before P0.8 that cite another tenant's
+/// change request. 054 validates them: it refuses the upgrade, naming the
+/// cleanup query in docs/MIGRATIONS.md, until those rows are gone, and then
+/// both keys are enforced for every row.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_054_validates_the_role_binding_tenant_keys_after_cleanup() {
+    let Some(url) = isolated_database_url().await else {
+        return;
+    };
+    // Before P0.8 a change request was stored under 'default' whatever the
+    // configured tenant, so a binding in 'acme' cites a 'default' request.
+    let raw = migrated_before(&url, 52).await;
+    for statement in [
+        "INSERT INTO change_requests (id, tenant_id, kind, params, binding, change_digest, \
+            proposer, proposer_key, created_at, expires_at) \
+         VALUES ('cr-old', 'default', 'grant_role', '{}', '{}', 'd', 'p', 'pk', now(), \
+            now() + interval '1 day')",
+        "INSERT INTO role_bindings (id, tenant_id, role, subject_kind, issuer, subject, \
+            granted_by_change_request, granted_at) \
+         VALUES ('rb-old', 'acme', 'viewer', 'principal', 'iss', 'sub-old', 'cr-old', now())",
+    ] {
+        sqlx::query(statement).execute(&raw).await.expect(statement);
+    }
+    // 052 and 053 apply with a warning and leave the keys NOT VALID.
+    let through_053 = migrated_before(&url, 54).await;
+    assert_eq!(
+        role_binding_keys_validated(&through_053).await,
+        vec![
+            ("role_bindings_ended_by_tenant_fk".to_string(), false),
+            ("role_bindings_granted_by_tenant_fk".to_string(), false),
+        ]
+    );
+
+    // 054 refuses the upgrade and says where the cleanup query is.
+    let refused = StoragePool::connect(&url, &kavach_storage::DatabaseTls::development())
+        .await
+        .err()
+        .expect("migration 054 must refuse while the old binding is there");
+    let message = format!("{refused:?}");
+    assert!(message.contains("docs/MIGRATIONS.md"), "{message}");
+    assert!(message.contains("role_bindings"), "{message}");
+    let applied: i64 =
+        sqlx::query_scalar("SELECT COALESCE(MAX(version), 0) FROM _sqlx_migrations WHERE success")
+            .fetch_one(&raw)
+            .await
+            .unwrap();
+    assert_eq!(applied, 53, "the refused migration rolls back");
+
+    // The cleanup the doc describes, then the upgrade goes through.
+    sqlx::query("DELETE FROM role_bindings WHERE id = 'rb-old'")
+        .execute(&raw)
+        .await
+        .unwrap();
+    let pool = StoragePool::connect(&url, &kavach_storage::DatabaseTls::development())
+        .await
+        .expect("054 applies once the old binding is gone");
+    assert_eq!(
+        role_binding_keys_validated(&pool.pool).await,
+        vec![
+            ("role_bindings_ended_by_tenant_fk".to_string(), true),
+            ("role_bindings_granted_by_tenant_fk".to_string(), true),
+        ]
+    );
+}
+
+/// A fresh install has no old bindings: both keys end up validated.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_install_has_the_role_binding_tenant_keys_validated() {
+    let Some(url) = isolated_database_url().await else {
+        return;
+    };
+    let pool = StoragePool::connect(&url, &kavach_storage::DatabaseTls::development())
+        .await
+        .expect("migrate");
+    assert_eq!(
+        role_binding_keys_validated(&pool.pool).await,
+        vec![
+            ("role_bindings_ended_by_tenant_fk".to_string(), true),
+            ("role_bindings_granted_by_tenant_fk".to_string(), true),
+        ]
+    );
+}
