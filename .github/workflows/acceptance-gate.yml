@@ -78,3 +78,12 @@ jobs:
             echo "::endgroup::"
           done
           echo "$RUNS consecutive clean runs"
+
+  # A failed scheduled run opens or updates an issue (scheduled-failure.yml).
+  report-failure:
+    needs: [repeat]
+    if: failure() && github.event_name == 'schedule'
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/scheduled-failure.yml
