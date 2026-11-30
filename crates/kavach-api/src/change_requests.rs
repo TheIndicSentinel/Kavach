@@ -1,11 +1,12 @@
 //! `/v1/change-requests`: maker-checker governance changes (ADR-009).
 
-use crate::strict_json::StrictJson;
+use crate::strict_json::{StrictJson, StrictJsonRejection};
 use std::sync::Arc;
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{rejection::JsonRejection, Path, Query, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
     Json,
 };
 use chrono::Utc;
@@ -14,7 +15,9 @@ use kavach_storage::{ChangeKind, ChangeRequest, ChangeStatus, Role};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::auth::{authorized_principal, authorized_role_change, Authorized, Credentials};
+use crate::auth::{
+    authenticate, authorized_principal, authorized_role_change, Authorized, Credentials,
+};
 use crate::error::ApiError;
 use crate::state::{AppState, ChangeProposal};
 
@@ -163,7 +166,31 @@ fn with_display_status(mut request: ChangeRequest) -> ChangeRequest {
 pub async fn propose(
     State(state): State<Arc<AppState>>,
     credentials: Credentials,
-    StrictJson(proposal): StrictJson<ChangeProposal>,
+    body: Result<StrictJson<ChangeProposal>, StrictJsonRejection>,
+) -> Response {
+    // An oversized body is refused first; then the caller is identified
+    // before the body is read: the proposal's kind decides which action is
+    // authorized, so that comes after.
+    let body = match body {
+        Err(rejection) if rejection.is_too_large() => return rejection.into_response(),
+        body => body,
+    };
+    if let Err(err) = authenticate(&state, &credentials) {
+        return err.into_response();
+    }
+    let proposal = match body {
+        Ok(StrictJson(proposal)) => proposal,
+        Err(rejection) => return rejection.into_response(),
+    };
+    propose_checked(&state, &credentials, proposal)
+        .await
+        .into_response()
+}
+
+async fn propose_checked(
+    state: &Arc<AppState>,
+    credentials: &Credentials,
+    proposal: ChangeProposal,
 ) -> Result<(StatusCode, Json<ChangeRequest>), ApiError> {
     // The credit track's kinds (packs, models, retention, erasure) are not
     // served by an agent-only build; agent reinstatement and operator roles
@@ -177,9 +204,9 @@ pub async fn propose(
             "this kind of change request is not available in agent-only mode".into(),
         ));
     }
-    let role = role_of_proposal(&state, &credentials, &proposal).await?;
-    let proposer = authorize_for(&state, &credentials, propose_action(proposal.kind), role).await?;
-    ensure_runtime_pointer_for_kind(&state, proposal.kind).await?;
+    let role = role_of_proposal(state, credentials, &proposal).await?;
+    let proposer = authorize_for(state, credentials, propose_action(proposal.kind), role).await?;
+    ensure_runtime_pointer_for_kind(state, proposal.kind).await?;
     let request = state.propose_change(&proposer, proposal).await?;
     Ok((StatusCode::CREATED, Json(request)))
 }
@@ -239,14 +266,23 @@ pub async fn get(
     Ok(Json(with_display_status(request)))
 }
 
-/// The kind of the request and, for a role change, the role it changes.
-async fn kind_of(state: &AppState, id: &str) -> Result<(ChangeKind, Option<Role>), ApiError> {
-    let request = state
-        .changes()
-        .get(state.tenant_id(), id)
-        .await
-        .map_err(|_| ApiError::NotFound(format!("change request {id}")))?;
-    Ok((request.kind, role_of_request(&request)?))
+/// The kind of the request and, for a role change, the role it changes:
+/// they decide which action is authorized, so the request is read first.
+/// The caller is identified before that, and an id that does not exist is
+/// a 404 only to someone who may read the queue; to anyone else it is the
+/// same 403 an existing request gets, so the answer does not tell them
+/// which ids exist.
+async fn kind_of(
+    state: &AppState,
+    credentials: &Credentials,
+    id: &str,
+) -> Result<(ChangeKind, Option<Role>), ApiError> {
+    authenticate(state, credentials)?;
+    if let Ok(request) = state.changes().get(state.tenant_id(), id).await {
+        return Ok((request.kind, role_of_request(&request)?));
+    }
+    authorized_principal(state, credentials, KavachAction::ReadChangeRequests).await?;
+    Err(ApiError::NotFound(format!("change request {id}")))
 }
 
 #[derive(Debug, Deserialize)]
@@ -260,16 +296,39 @@ pub async fn approve(
     State(state): State<Arc<AppState>>,
     credentials: Credentials,
     Path(id): Path<String>,
-    Json(body): Json<ApproveBody>,
-) -> Result<Json<ChangeRequest>, ApiError> {
-    let (kind, role) = kind_of(&state, &id).await?;
-    let approver = authorize_for(&state, &credentials, approve_action(kind), role).await?;
-    ensure_runtime_pointer_for_kind(&state, kind).await?;
-    Ok(Json(
-        state
-            .approve_change(&approver, &id, &body.change_digest)
-            .await?,
-    ))
+    body: Result<Json<ApproveBody>, JsonRejection>,
+) -> Response {
+    // An oversized body is refused before the caller is checked.
+    let body = match body {
+        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return rejection.into_response()
+        }
+        body => body,
+    };
+    let checked = async {
+        let (kind, role) = kind_of(&state, &credentials, &id).await?;
+        let approver = authorize_for(&state, &credentials, approve_action(kind), role).await?;
+        Ok::<_, ApiError>((kind, approver))
+    };
+    let (kind, approver) = match checked.await {
+        Ok(checked) => checked,
+        Err(err) => return err.into_response(),
+    };
+    // The body is read only once the caller may approve.
+    let Json(body) = match body {
+        Ok(body) => body,
+        Err(rejection) => return rejection.into_response(),
+    };
+    async {
+        ensure_runtime_pointer_for_kind(&state, kind).await?;
+        Ok::<_, ApiError>(Json(
+            state
+                .approve_change(&approver, &id, &body.change_digest)
+                .await?,
+        ))
+    }
+    .await
+    .into_response()
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -284,7 +343,7 @@ pub async fn reject(
     Path(id): Path<String>,
     body: Option<Json<RejectBody>>,
 ) -> Result<Json<ChangeRequest>, ApiError> {
-    let (kind, role) = kind_of(&state, &id).await?;
+    let (kind, role) = kind_of(&state, &credentials, &id).await?;
     let checker = authorize_for(&state, &credentials, approve_action(kind), role).await?;
     ensure_runtime_pointer_for_kind(&state, kind).await?;
     let reason = body.and_then(|Json(body)| body.reason);
@@ -296,7 +355,7 @@ pub async fn cancel(
     credentials: Credentials,
     Path(id): Path<String>,
 ) -> Result<Json<ChangeRequest>, ApiError> {
-    let (kind, role) = kind_of(&state, &id).await?;
+    let (kind, role) = kind_of(&state, &credentials, &id).await?;
     let proposer = authorize_for(&state, &credentials, propose_action(kind), role).await?;
     ensure_runtime_pointer_for_kind(&state, kind).await?;
     Ok(Json(state.cancel_change(&proposer, &id).await?))

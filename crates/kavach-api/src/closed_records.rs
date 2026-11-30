@@ -23,7 +23,7 @@ use serde_json::json;
 
 use crate::auth::{authorize_credentials, resolve_credentials, Credentials};
 use crate::state::AppState;
-use crate::strict_json::StrictJson;
+use crate::strict_json::{StrictJson, StrictJsonRejection};
 
 /// Most loans in one request.
 const MAX_RECORDS: usize = 1000;
@@ -111,8 +111,13 @@ fn finding_json(f: &kavach_mandate::Finding) -> serde_json::Value {
 pub async fn reconcile_closed_records(
     State(state): State<Arc<AppState>>,
     credentials: Credentials,
-    StrictJson(body): StrictJson<Body>,
+    body: Result<StrictJson<Body>, StrictJsonRejection>,
 ) -> Response {
+    // An oversized body is refused before the caller is checked.
+    let body = match body {
+        Err(rejection) if rejection.is_too_large() => return rejection.into_response(),
+        body => body,
+    };
     let decision =
         match authorize_credentials(&state, &credentials, KavachAction::ReconcileClosedRecords)
             .await
@@ -120,6 +125,11 @@ pub async fn reconcile_closed_records(
             Ok(decision) => decision,
             Err(err) => return err.into_response(),
         };
+    // The body is read only once the caller is authorized.
+    let body = match body {
+        Ok(StrictJson(body)) => body,
+        Err(rejection) => return rejection.into_response(),
+    };
     let Some(dp) = state.dataplane() else {
         return refuse(StatusCode::NOT_FOUND, "agent surfaces are not configured");
     };
