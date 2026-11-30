@@ -191,6 +191,15 @@ pub fn resolve_credentials(
     )
 }
 
+/// Identifies the caller (401 if it cannot) before a handler reads its body
+/// or looks anything up. Authorization still follows.
+pub fn authenticate(state: &AppState, credentials: &Credentials) -> Result<(), ApiError> {
+    if state.access_control().is_none() {
+        return Ok(());
+    }
+    resolve_credentials(state, credentials).map(drop)
+}
+
 /// What an allowed request carries into its audit row.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Decision {

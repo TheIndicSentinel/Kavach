@@ -21,6 +21,7 @@ use std::fmt;
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, Request};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::de::{self, Deserialize, DeserializeOwned, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -114,6 +115,16 @@ impl IntoResponse for StrictJsonRejection {
             }
             Self::RawValueKey => ApiError::BadRequest(refusal_message()).into_response(),
         }
+    }
+}
+
+impl StrictJsonRejection {
+    /// The body is over the size limit. A handler that checks the caller
+    /// before it reads the body refuses this first, so the limit is never
+    /// moved behind authentication: a body over it is refused before
+    /// anything is looked up, whoever sends it.
+    pub fn is_too_large(&self) -> bool {
+        matches!(self, Self::Json(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE)
     }
 }
 

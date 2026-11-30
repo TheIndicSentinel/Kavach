@@ -33,7 +33,7 @@ use serde_json::{json, Value};
 use crate::auth::{authorize_credentials, resolve_credentials, Credentials};
 use crate::error::ApiError;
 use crate::state::AppState;
-use crate::strict_json::StrictJson;
+use crate::strict_json::{StrictJson, StrictJsonRejection};
 
 /// An agent id as a passport names it: bounded and plain. Matched exactly
 /// afterwards, with no case folding.
@@ -293,11 +293,22 @@ async fn stop(
     credentials: Credentials,
     agent_id: String,
     to: AgentState,
-    body: StopBody,
+    body: Result<StrictJson<StopBody>, StrictJsonRejection>,
 ) -> Response {
+    // An oversized body is refused before the caller is checked: `admit`
+    // reads roles and audits refusals.
+    let body = match body {
+        Err(rejection) if rejection.is_too_large() => return rejection.into_response(),
+        body => body,
+    };
     let admitted = match admit(&state, &credentials, &agent_id, to).await {
         Ok(admitted) => admitted,
         Err(response) => return *response,
+    };
+    // The body is read only once the caller is authorized.
+    let body = match body {
+        Ok(StrictJson(body)) => body,
+        Err(rejection) => return rejection.into_response(),
     };
     let Admitted {
         dp,
@@ -394,7 +405,7 @@ pub async fn restrict(
     State(state): State<Arc<AppState>>,
     credentials: Credentials,
     Path(agent_id): Path<String>,
-    StrictJson(body): StrictJson<StopBody>,
+    body: Result<StrictJson<StopBody>, StrictJsonRejection>,
 ) -> Response {
     stop(state, credentials, agent_id, AgentState::Restricted, body).await
 }
@@ -403,7 +414,7 @@ pub async fn quarantine(
     State(state): State<Arc<AppState>>,
     credentials: Credentials,
     Path(agent_id): Path<String>,
-    StrictJson(body): StrictJson<StopBody>,
+    body: Result<StrictJson<StopBody>, StrictJsonRejection>,
 ) -> Response {
     stop(state, credentials, agent_id, AgentState::Quarantined, body).await
 }
@@ -412,7 +423,7 @@ pub async fn revoke(
     State(state): State<Arc<AppState>>,
     credentials: Credentials,
     Path(agent_id): Path<String>,
-    StrictJson(body): StrictJson<StopBody>,
+    body: Result<StrictJson<StopBody>, StrictJsonRejection>,
 ) -> Response {
     stop(state, credentials, agent_id, AgentState::Revoked, body).await
 }
