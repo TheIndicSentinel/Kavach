@@ -22,7 +22,7 @@ use axum::http::{Method, Request, StatusCode};
 use kavach_api::{AppState, EvidenceStoreKind};
 use tower::ServiceExt;
 
-use routes::{code_routes, spec_routes, Routes};
+use routes::{code_routes, spec_routes, unscanned_routes, Routes};
 
 /// Operator routes that answer without credentials: (method, path, why).
 const PUBLIC: &[(&str, &str, &str)] = &[
@@ -215,6 +215,28 @@ async fn misses(
     misses
 }
 
+/// The route list is complete: the routers and `docs/openapi.yaml` agree in
+/// both directions (checked by [`operations`]), and nothing in the crate
+/// mounts a route the scan of the three router functions would not see.
+#[test]
+fn every_route_is_in_the_matrix() {
+    let code = code_routes();
+    assert_eq!(
+        spec_routes(),
+        code,
+        "docs/openapi.yaml (left) and the routers (right) differ"
+    );
+    for listener in ["operator", "agent", "sor"] {
+        assert!(!code[listener].is_empty(), "no {listener} routes found");
+    }
+    let problems = unscanned_routes();
+    assert!(
+        problems.is_empty(),
+        "routes the matrix cannot see:\n{}",
+        problems.join("\n")
+    );
+}
+
 #[test]
 fn every_public_route_is_a_real_route() {
     let operator = operations("operator");
@@ -224,6 +246,7 @@ fn every_public_route_is_a_real_route() {
         (SESSION, &operator),
         (SELF, &operator),
         (GATED, &operator),
+        (NO_BODY, &operator),
         (AGENT_PUBLIC, &agent),
     ] {
         for (method, path, why) in list {
@@ -410,4 +433,120 @@ async fn a_superadmin_of_another_tenant_is_refused_on_every_operator_route() {
         "bank-a routes that did not refuse bank-b's superadmin:\n{}",
         misses.join("\n")
     );
+}
+
+/// One byte over axum's default body limit, which the operator listener
+/// keeps.
+const OVERSIZED: usize = 2 * 1024 * 1024 + 1;
+
+/// Operator writes that take no body, so an oversized one is never read and
+/// the caller check answers instead.
+const NO_BODY: &[(&str, &str, &str)] = &[(
+    "post",
+    "/v1/change-requests/{id}/cancel",
+    "cancelling names the request in the path; there is no body",
+)];
+
+/// Checking the caller before the body does not move the size limit behind
+/// authentication: an oversized body is refused (413) before the caller is
+/// identified or anything is looked up, on every operator write that reads
+/// a body, whoever sends it.
+#[tokio::test]
+async fn an_oversized_body_is_refused_before_the_caller_is_checked() {
+    let state = agent_fixture::state(50).await;
+    let body = format!(r#"{{"pad":"{}"}}"#, "x".repeat(OVERSIZED));
+    let mut misses = Vec::new();
+    for headers in [vec![], vec![bearer("p1-6-nobody")]] {
+        for (method, path) in operations("operator") {
+            if method == "get"
+                || listed(&[PUBLIC, SESSION, GATED, NO_BODY].concat(), &method, &path)
+            {
+                continue;
+            }
+            let mut request = Request::builder()
+                .method(Method::from_bytes(method.to_ascii_uppercase().as_bytes()).unwrap())
+                .uri(concrete(&path))
+                .header("content-type", "application/json");
+            for (name, value) in &headers {
+                request = request.header(*name, value);
+            }
+            let got = kavach_api::router(state.clone())
+                .oneshot(request.body(Body::from(body.clone())).unwrap())
+                .await
+                .unwrap()
+                .status();
+            if got != StatusCode::PAYLOAD_TOO_LARGE {
+                misses.push(format!(
+                    "{} {path} ({}) -> {got}",
+                    method.to_uppercase(),
+                    if headers.is_empty() {
+                        "no credentials"
+                    } else {
+                        "unpermitted"
+                    }
+                ));
+            }
+        }
+    }
+    assert!(
+        misses.is_empty(),
+        "operator writes that did not refuse an oversized body first:\n{}",
+        misses.join("\n")
+    );
+}
+
+/// A dpd30 event for the fixture's borrower, signed with `key`.
+async fn sor_event(id: &str, record_ref: &str, key: agent_fixture::EventKey) -> String {
+    agent_fixture::any_event(&agent_fixture::AnyEvent {
+        event_id: id,
+        event_type: "loan.dpd30",
+        tenant_id: "default",
+        subject_ref: agent_fixture::SUBJECT,
+        record_ref,
+        consent_refs: &["C-7f3a"],
+        assigned_agent: "collections-agent",
+        at: chrono::Utc::now(),
+        key,
+    })
+    .await
+}
+
+/// The SoR listener's guard is the event signature. The same event is
+/// refused when signed with another key under the registered key id, and
+/// acted on when signed with the registered key: removing the signature
+/// check fails here, not only a parse error.
+#[tokio::test]
+async fn the_sor_listener_refuses_an_event_signed_with_the_wrong_key() {
+    let state = agent_fixture::state(50).await;
+    let post = |event: String| {
+        agent_fixture::send(
+            kavach_api::dataplane::sor_router(state.clone()),
+            "/v1/sor/events",
+            &[],
+            serde_json::json!({ "event": event }),
+        )
+    };
+    let (forged, reply) = post(
+        sor_event(
+            "p1-6-forged",
+            "lms:loan/P16-F",
+            agent_fixture::EventKey::Forged,
+        )
+        .await,
+    )
+    .await;
+    assert!(
+        forged == StatusCode::UNPROCESSABLE_ENTITY && reply["code"] == "event_rejected",
+        "a forged event was not refused: {forged} {reply}"
+    );
+    let (genuine, reply) = post(
+        sor_event(
+            "p1-6-genuine",
+            "lms:loan/P16-G",
+            agent_fixture::EventKey::Registered,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(genuine, StatusCode::CREATED, "the control event: {reply}");
 }
