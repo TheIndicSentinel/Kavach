@@ -152,6 +152,10 @@ cargo run -p kavach-api -- \
 - Kavach stores `input_digest` in evidence, not raw `input` (ADR-001 §8).
 - Erasure uses tombstone APIs — see retention admin routes in INSTALL.md.
 
+## Availability
+
+If Kavach is down, agent actions stop: they fail closed. Human operations through your own systems do not stop. That is the answer to "is Kavach a single point of failure?": for agent actions, yes, by design; for your business, no.
+
 ## Support escalation
 
 1. **Batch row failures** — inspect output `error` field; check clock-skew on `decision_time` / `consent.timestamp`.

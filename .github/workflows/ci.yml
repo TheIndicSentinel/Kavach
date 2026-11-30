@@ -64,6 +64,12 @@ jobs:
           fi
           printf 'changed files:\n%s\n' "$files"
 
+      # Runs here so documentation-only pull requests are checked too: every
+      # crate is named in AGENTS.md, and no ADR calls an existing file "not
+      # implemented" (REMEDIATION_PLAN P1.8).
+      - name: Docs freshness
+        run: ./scripts/check-docs-freshness.sh
+
   check:
     name: Format, Clippy, Test
     runs-on: ubuntu-latest

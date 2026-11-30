@@ -1,6 +1,6 @@
 # ADR-019: Operator Roles and Role Management
 
-**Status:** Accepted (2026-11-16). Owner decision of 2026-11-16 (the roles track): the migration and the Cedar policy change below are pre-approved under this ADR. A breaking API or evidence-format change, a new runtime dependency, or anything that weakens a security property still needs the owner's go. Not implemented yet; the backend and console follow in their own pull requests. It is a second-review area (who may do what; see SECOND_REVIEW.md).  
+**Status:** Implemented (accepted 2026-11-16). Owner decision of 2026-11-16 (the roles track): the migration and the Cedar policy change below are pre-approved under this ADR. A breaking API or evidence-format change, a new runtime dependency, or anything that weakens a security property still needs the owner's go. Implemented in: role bindings and the superadmin bootstrap #258 (`d713fb5`); roles decide requests #259 (`1208507`); grant and revoke through change requests #260 (`730feb7`); role reads and the access review #261 (`a57fe89`); the console #274 (`13ca84d`); every role binding's tenant keys validated by migration 054, #290 (`4236f68`). It is a second-review area (who may do what; see SECOND_REVIEW.md).  
 **Date:** 2026-11-16  
 **Deciders:** Kavach product/engineering (owner decision, 2026-11-16)  
 **Related:** ADR-008 (API authentication), ADR-009 (change requests), ADR-013 (kill switch), ADR-014 (tenancy), ADR-018 (console login), [SECURITY_PROPERTIES.md](SECURITY_PROPERTIES.md), [THREAT_MODEL.md](THREAT_MODEL.md)

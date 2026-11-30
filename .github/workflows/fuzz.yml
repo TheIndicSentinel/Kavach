@@ -1,6 +1,6 @@
 name: Fuzz
 
-# Nightly fuzzing of the parsers that read untrusted input (fuzz/README.md).
+# Weekly fuzzing of the parsers that read untrusted input (fuzz/README.md).
 # Not a required check. A crash, an out-of-memory (RSS or a single
 # allocation over the limit) and a hang (one input over the time limit) all
 # fail the target and keep the input as an artifact; each finding becomes a

@@ -145,7 +145,7 @@ Reference hardware for PRD NFR-2: 4 CPU cores, 16 GB RAM, local PostgreSQL 16. `
 
 ## Consequences
 
-- Agent decisions are explainable (determining policy IDs + CEL rule hits) and the three core safety properties are machine-proven rather than only tested.
+- Agent decisions are explainable (determining policy IDs + CEL rule hits) and the three core safety properties are machine-proven rather than only tested. *Scope (2026-11-30):* the cvc5 proofs cover the Cedar agent policies only; context construction, the database, the receipt lifecycle and the executor are tested, not proven.
 - D15 in the PRD is updated to the §5 wording.
 - **Follow-ups found during exploration:**
   - ~~Load and validate `schema.cedarschema` for the existing API RBAC policy set~~ — done in M1.2 (compiled-in schema, strict validation).

@@ -48,6 +48,13 @@ CI runs the same on push/PR (`.github/workflows/ci.yml`), plus Postgres tests, c
 | `crates/kavach-dataplane/` | Agent data plane: tool registry, authorization core, reference resolver fixture |
 | `crates/kavach-credential/` | Resource credentials: signed-then-encrypted JOSE broker, provider-side checks, vectors |
 | `crates/kavach-mock-provider/` | PROTOCOL FIXTURE: mock messaging provider (not shipped) |
+| `crates/kavach-cli/` | The `kavach` developer command line (`init`, `doctor`, `dev up`, `attack`, `demo`, `simulate`) |
+| `crates/kavach-attacks/` | The attack catalog shared by `kavach attack` and the acceptance tests |
+| `crates/kavach-sim/` | `kavach simulate`: synthetic workflows over time, judged by an independent oracle |
+| `crates/kavach-keys-pkcs11/` | PKCS#11 (HSM) key provider: Ed25519 signing keys that never leave the HSM |
+| `crates/kavach-telemetry/` | Redaction-first logging: every line scrubbed before it is written |
+| `crates/kavach-devkit/` | DEVELOPMENT ONLY: dev keys, signed tool registry, dev CA, fixtures (not shipped) |
+| `crates/kavach-bench/` | Benchmark harness for the gateway path (not shipped) |
 | `tools/` | Signed agent tool registry |
 
 ## Phase
