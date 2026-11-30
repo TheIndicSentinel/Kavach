@@ -134,6 +134,7 @@ pub fn mandate_service() -> Service {
         purposes: set(&["loan_recovery"]),
         expires_at: t0() + chrono::Duration::days(30),
         active: true,
+        artefact: None,
     };
     let config = MandateConfig {
         issuer_id: "kavach-dev".into(),
