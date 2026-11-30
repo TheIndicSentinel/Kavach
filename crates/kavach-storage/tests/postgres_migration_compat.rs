@@ -503,10 +503,7 @@ async fn migration_054_validates_the_role_binding_tenant_keys_after_cleanup() {
         .err()
         .expect("migration 054 must refuse while the old binding is there");
     let message = format!("{refused:?}");
-    assert!(
-        message.contains("docs/MIGRATIONS.md"),
-        "{message}"
-    );
+    assert!(message.contains("docs/MIGRATIONS.md"), "{message}");
     assert!(message.contains("role_bindings"), "{message}");
     let applied: i64 =
         sqlx::query_scalar("SELECT COALESCE(MAX(version), 0) FROM _sqlx_migrations WHERE success")
