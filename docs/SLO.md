@@ -81,7 +81,7 @@ What protects a decision once it is made: the decision record is committed in Po
 | Outcomes that happened but were not recorded | `kavach_gateway_outcome_write_failures_total` (rule `KavachOutcomeWriteFailures`) | Exists |
 | Allows with no outcome, too old to reconcile | `kavach_allows_without_outcome_beyond_lookback` (rule `KavachAllowWithoutOutcome`) | Exists |
 | Revocation and agent-state changes without their evidence record | `kavach_revocation_records_missing`, `kavach_agent_state_records_missing` and their reconcilers' last-pass gauges | Exists |
-| Age of the newest checkpoint kept off-host | The operator's scheduled `kavach-evidence checkpoints --latest` job | **Not built** as a signal: the job's success and time are the deployment's to record |
+| Age of the newest checkpoint kept off-host | `kavach_checkpoint_offhost_last_success_timestamp_seconds` and `kavach_checkpoint_export_last_success_timestamp_seconds`, textfile gauges written by the off-host jobs (P1.11; rules `KavachCheckpointOffhostStale`, `KavachCheckpointExportStale`) | Exists where the jobs run. With the default intervals the newest records are up to about 3 minutes from a kept copy ([INSTALL.md](INSTALL.md)) |
 | A scheduled export verifies | `kavach-evidence export` then `verify-bundle --expect-checkpoint`; exit 0, 1 or 2 | The tools exist; a scheduled job and a metric of its result are **not built** |
 | A restore from backup verifies | The restore drill runbook, `docs/runbooks/RESTORE_DRILL.md` (drafted in a separate change) | Not yet rehearsed |
 
@@ -115,12 +115,12 @@ An agent's state is read from the store at every authorization, with no cache, s
 
 ## 6. What would make this measurable
 
-In the order the objectives need them; each is a separate change, none is started:
+In the order the objectives need them; each is a separate change, none is started except where marked:
 
 1. A counter of gateway and pre-check requests by HTTP status class (A-2).
 2. A counter of fail-closed blocks by fixed reason, `dependency_unavailable` and `trusted_time_unavailable` (F-3).
 3. A readiness route that checks Postgres, the signing keys and trusted time, separate from `/health` (A-1 would then probe readiness, not liveness).
-4. A metric, written by the operator's job, for the last off-host checkpoint and the last verified export (E-4, E-5).
+4. A metric for the last verified export (E-5). The off-host checkpoint half (E-4) is done: the P1.11 jobs' gauges.
 5. A verifier check for allows after a stop record (K-2).
 
 Each adds a metric or route only; none collects personal data, and labels stay fixed vocabularies, as in `metrics.rs` today.
