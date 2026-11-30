@@ -103,12 +103,30 @@ jobs:
         working-directory: deploy/agent-stack
         run: docker compose run --rm export-evidence
 
+      # P1.11: checkpoints copied to a bucket with object lock, a write-only
+      # upload credential, create-only writes, and the verifier catching a
+      # second version under one name and a truncated chain. Last, since it
+      # truncates the chain. The store (pgsty/silo, AGPLv3) is test-only.
+      - name: Keep checkpoints off-host and catch a fork and a truncation
+        run: ./scripts/test-checkpoint-export.sh
+
+      # The off-host alerts fire on a stale gauge and stay silent on a fresh
+      # one (promtool, CI only, pinned by digest).
+      - name: Check the alert rules with promtool
+        run: |
+          docker run --rm --entrypoint promtool -v "$PWD/deploy/monitoring:/rules:ro" -w /rules \
+            prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06 \
+            check rules kavach-alerts.rules.yml
+          docker run --rm --entrypoint promtool -v "$PWD/deploy/monitoring:/rules:ro" -w /rules/tests \
+            prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06 \
+            test rules offhost.test.yml
+
       - name: Stack logs
         if: always()
         working-directory: deploy/agent-stack
-        run: docker compose logs --no-color --timestamps || true
+        run: docker compose --profile offhost logs --no-color --timestamps || true
 
       - name: Tear down
         if: always()
         working-directory: deploy/agent-stack
-        run: docker compose down -v || true
+        run: docker compose --profile offhost down -v || true

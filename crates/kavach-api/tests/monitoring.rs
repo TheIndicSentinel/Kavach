@@ -26,7 +26,38 @@ fn registered() -> BTreeSet<String> {
             names.insert(part.to_string());
         }
     }
+    names.extend(job_written());
     names
+}
+
+/// The gauges the off-host checkpoint jobs write as textfile-collector files
+/// (P1.11), read from each script's `# TYPE <name> gauge` line: not on
+/// `/metrics`, but named by the alert rules.
+fn job_written() -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for script in ["checkpoint-export.sh", "checkpoint-upload.sh"] {
+        let text =
+            std::fs::read_to_string(root().join("deploy/checkpoint-offhost").join(script)).unwrap();
+        let found: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.split("# TYPE ").nth(1))
+            .filter_map(|rest| rest.strip_suffix(" gauge\""))
+            .collect();
+        assert_eq!(found.len(), 1, "{script} writes one gauge: {found:?}");
+        names.insert(found[0].to_string());
+    }
+    names
+}
+
+#[test]
+fn the_offhost_jobs_write_the_gauges_the_alerts_watch() {
+    assert_eq!(
+        job_written().into_iter().collect::<Vec<_>>(),
+        [
+            "kavach_checkpoint_export_last_success_timestamp_seconds",
+            "kavach_checkpoint_offhost_last_success_timestamp_seconds",
+        ]
+    );
 }
 
 /// The metric names an expression uses (`_bucket`, `_sum`, `_count` map

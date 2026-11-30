@@ -37,6 +37,30 @@ groups:
           description: >-
             The `reason` label is a fixed vocabulary. A checkpoint is never dated by a
             guess: if trusted time is unavailable it is skipped and counted.
+      # The two off-host checkpoint jobs (deploy/checkpoint-offhost) write these
+      # gauges as textfile-collector files; they are not on /metrics. A
+      # deployment that does not run the jobs has neither, and neither alert fires.
+      - alert: KavachCheckpointExportStale
+        expr: time() - kavach_checkpoint_export_last_success_timestamp_seconds > 600
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: checkpoint-export has not completed a run for over 10 minutes
+          description: >-
+            New checkpoints are not reaching the outbox, so they are not being kept
+            off-host. Check the job's log (`checkpoint-export:`) and the auditor role's
+            access to Postgres.
+      - alert: KavachCheckpointOffhostStale
+        expr: time() - kavach_checkpoint_offhost_last_success_timestamp_seconds > 900
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: No checkpoint has reached the off-host bucket for over 15 minutes
+          description: >-
+            checkpoint-upload has not emptied its outbox. Until it does, the newest
+            checkpoints exist only on this host, and someone with the database could
+            remove the newest records unseen. Check the job's log (`checkpoint-upload:`),
+            the bucket and the upload credential.
       - alert: KavachSorEventsUnavailable
         expr: increase(kavach_sor_events_unavailable_total[10m]) > 0
         for: 5m

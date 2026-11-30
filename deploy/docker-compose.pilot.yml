@@ -9,6 +9,11 @@
 # Batch shadow smoke (one-shot):
 #   docker compose -f deploy/docker-compose.pilot.yml run --rm batch-shadow
 #
+# Off-host checkpoint copies (opt-in, docs/INSTALL.md "Keep checkpoints
+# off-host"): set the KAVACH_CHECKPOINT_* and KAVACH_AUDITOR_DB_PASSWORD
+# values in deploy/.env, then
+#   docker compose -f deploy/docker-compose.pilot.yml --profile offhost up -d
+#
 # Security defaults (ADR-008): kavach-api starts hardened (it refuses any
 # relaxation) and serves TLS on its HTTP and gRPC listeners, with the
 # certificate from scripts/pilot-api-tls.sh (clients trust its ca.pem); the
@@ -27,6 +32,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env (e.g. openssl rand -hex 24)}
       POSTGRES_DB: ${POSTGRES_DB:-kavach}
       KAVACH_RUNTIME_DB_PASSWORD: ${KAVACH_RUNTIME_DB_PASSWORD:?set KAVACH_RUNTIME_DB_PASSWORD in deploy/.env (e.g. openssl rand -hex 24)}
+      # Optional: creates the read-only kavach_auditor role on first init
+      # (the off-host checkpoint export connects as it).
+      KAVACH_AUDITOR_DB_PASSWORD: ${KAVACH_AUDITOR_DB_PASSWORD:-}
     # No `ports:` — the database is reachable only from this compose network.
     # TLS only: the certificate from scripts/pilot-db-tls.sh, and a
     # pg_hba.conf that refuses plaintext connections.
@@ -172,8 +180,84 @@ services:
       - pilot-batch-out:/tmp
       - ${KAVACH_PILOT_DB_TLS_DIR:-./pilot-db-tls}/ca.pem:/etc/kavach-db/ca.pem:ro
 
+  # ---- Off-host checkpoint copies (P1.11), profile "offhost" ---------------
+  # checkpoint-export reads new checkpoints as kavach_auditor into an outbox;
+  # checkpoint-upload sends them to your S3 bucket (versioning and object
+  # lock on) with a write-only credential, create-only. Each writes a
+  # last-success gauge for a node_exporter textfile collector into the
+  # kavach-pilot-offhost-metrics volume. Defaults: both every 60 s.
+  offhost-init:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    profiles: ["offhost"]
+    user: "0:0"
+    healthcheck:
+      disable: true
+    entrypoint: ["install", "-d", "-o", "10001", "-g", "10001", "-m", "0750",
+                 "/var/lib/kavach/outbox", "/var/lib/kavach/metrics"]
+    volumes:
+      - kavach-pilot-offhost-outbox:/var/lib/kavach/outbox
+      - kavach-pilot-offhost-metrics:/var/lib/kavach/metrics
+
+  checkpoint-export:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    profiles: ["offhost"]
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      offhost-init:
+        condition: service_completed_successfully
+    entrypoint: ["sh", "/usr/local/bin/checkpoint-export.sh"]
+    environment:
+      KAVACH_AUDITOR_DATABASE_URL: postgres://kavach_auditor:${KAVACH_AUDITOR_DB_PASSWORD:-}@postgres:5432/${POSTGRES_DB:-kavach}
+      KAVACH_DATABASE_CA: /etc/kavach-db/ca.pem
+      KAVACH_CHECKPOINT_TENANT: ${KAVACH_CHECKPOINT_TENANT:-default}
+      KAVACH_CHECKPOINT_PARTITION: ${KAVACH_CHECKPOINT_PARTITION:-0}
+      KAVACH_CHECKPOINT_EXPORT_INTERVAL_SECONDS: ${KAVACH_CHECKPOINT_EXPORT_INTERVAL_SECONDS:-60}
+      KAVACH_CHECKPOINT_OUTBOX: /var/lib/kavach/outbox
+      KAVACH_CHECKPOINT_METRICS_DIR: /var/lib/kavach/metrics
+    volumes:
+      - ${KAVACH_PILOT_DB_TLS_DIR:-./pilot-db-tls}/ca.pem:/etc/kavach-db/ca.pem:ro
+      - ./checkpoint-offhost/checkpoint-export.sh:/usr/local/bin/checkpoint-export.sh:ro
+      - kavach-pilot-offhost-outbox:/var/lib/kavach/outbox
+      - kavach-pilot-offhost-metrics:/var/lib/kavach/metrics
+
+  checkpoint-upload:
+    image: amazon/aws-cli:2.42.7@sha256:ada60c30ec4b9883051944b5bdc75a4cf3f7efd848b5e106a70bb4bdef373aa0
+    profiles: ["offhost"]
+    restart: unless-stopped
+    user: "10001:10001"
+    depends_on:
+      offhost-init:
+        condition: service_completed_successfully
+    entrypoint: ["bash", "/usr/local/bin/checkpoint-upload.sh"]
+    environment:
+      HOME: /tmp
+      # The upload credential: s3:PutObject on the bucket's objects only.
+      AWS_ACCESS_KEY_ID: ${KAVACH_CHECKPOINT_AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${KAVACH_CHECKPOINT_AWS_SECRET_ACCESS_KEY:-}
+      AWS_DEFAULT_REGION: ${KAVACH_CHECKPOINT_AWS_REGION:-us-east-1}
+      KAVACH_CHECKPOINT_BUCKET: ${KAVACH_CHECKPOINT_BUCKET:-}
+      KAVACH_CHECKPOINT_PREFIX: ${KAVACH_CHECKPOINT_PREFIX:-}
+      KAVACH_CHECKPOINT_S3_ENDPOINT: ${KAVACH_CHECKPOINT_S3_ENDPOINT:-}
+      KAVACH_CHECKPOINT_UPLOAD_INTERVAL_SECONDS: ${KAVACH_CHECKPOINT_UPLOAD_INTERVAL_SECONDS:-60}
+      KAVACH_CHECKPOINT_OUTBOX: /var/lib/kavach/outbox
+      KAVACH_CHECKPOINT_METRICS_DIR: /var/lib/kavach/metrics
+    volumes:
+      - ./checkpoint-offhost/checkpoint-upload.sh:/usr/local/bin/checkpoint-upload.sh:ro
+      - kavach-pilot-offhost-outbox:/var/lib/kavach/outbox
+      - kavach-pilot-offhost-metrics:/var/lib/kavach/metrics
+
 volumes:
   kavach-pilot-pg:
   kavach-pilot-checkpoint-keys:
   kavach-pilot-api-tls:
   pilot-batch-out:
+  kavach-pilot-offhost-outbox:
+  kavach-pilot-offhost-metrics:
