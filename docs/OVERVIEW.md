@@ -197,12 +197,22 @@ The strategy review sets components outside the product scope aside: the model p
 | **Vendor untrusted by lender**: vendor runs the service and holds the keys | **Not fully.** Mitigated by policy re-evaluation (planned). Full coverage needs lender co-signing or a lender-side verifier, built only on demand |
 | **Agent bypasses Kavach**: other credentials, browser or shell automation | Out of scope unless the executor verifies receipts or the network blocks other routes |
 
-### 6.4 Explicitly not claimed
+### 6.4 Trust models
+
+The guarantees above hold within one of three trust models (defined in [SECURITY_PROPERTIES.md](SECURITY_PROPERTIES.md#who-is-trusted-three-trust-models)):
+
+- **Vendor-managed:** the vendor runs Kavach and holds every key. Signatures show that the records were not changed after signing, not that the vendor is honest.
+- **Customer-verifiable:** as above, plus checkpoints in a bucket the customer controls and the customer's own verifier. A rewritten or truncated chain is detected; a bad action is not stopped.
+- **Customer-enforced** (planned): the customer's resource server checks and consumes each receipt before acting, so an action outside authority fails at the customer.
+
+### 6.5 Explicitly not claimed
 
 - Exactly-once business execution. Kavach guarantees at-most-once forwarding; provider idempotency keys are used where supported.
 - Proof that the underlying business data was correct.
 - Regulatory compliance. Evidence supports compliance work; it does not establish compliance.
 - Protection for actions that don't pass through a Kavach-verified path.
+- Availability of agent actions while Kavach is down: they stop (fail closed). Human operations through the lender's own systems continue.
+- A formal proof of the whole system. The cvc5 proofs cover the Cedar agent policies only; context construction, the database, the receipt lifecycle and the executor are tested, not proven.
 
 The full property list with test references is in [SECURITY_PROPERTIES.md](SECURITY_PROPERTIES.md); the known bypass routes are in [BYPASS_INVENTORY.md](BYPASS_INVENTORY.md).
 

@@ -55,7 +55,7 @@ The MVP is a **fully local, reproducible, free/open-source reference implementat
 | **FR-4 Credential plane** | `CredentialBroker` port: proxy injection (default), OpenBao dynamic secrets, Keycloak token exchange, in-memory test double. Agents never receive backend secrets. Short TTL, bound to `mandate_id`; single-use and bound to `action_hash` after approval; revocation cancels OpenBao leases. The agent presents an approval record through optional `approval_id` and its server-issued `execution_id` as envelope metadata; both are excluded from action parameters and `action_hash`. Evidence idempotency uses `execution_id` while the signed decision retains the original request ID. |
 | **FR-5 Risk** | Monotonic per-task taint on responses from tools with trust `external_untrusted` or `user_content`. Tainted task + critical action ⇒ the action must satisfy the existing verified mandate subject, action, typed-parameter and policy checks, then return `HUMAN_REVIEW`; taint never grants authority or overrides a `BLOCK`. Agent states `ACTIVE / RESTRICTED / QUARANTINED / REVOKED`. Detectors: Aadhaar (checksum), PAN, UPI, IFSC, Indian phone numbers. |
 | **FR-6 Approvals** | Rendered exact-action view → WebAuthn step-up (D17) → approval record {`approval_id, review_record_id, execution_id, action_hash, rendered_action, approver, step_up_ref, decision, single_use_credential_id, expires`}. The original request ID/action hash are preserved; `execution_id` is separate. Release consumes an approval once and appends a durable release record. Batching of similar requests; decision latency recorded. |
-| **FR-7 Evidence** | Agent Decision Record v1. Chains partitioned by `(tenant, partition)` with signed Merkle checkpoints. For critical actions, a minimal signed record is written **before** credential issuance; enrichment is asynchronous. Per-subject keys with crypto-shredding. Offline `verify` CLI. External anchoring off by default. **No raw personal data on the chain.** Existing chain migrates to partition 0. |
+| **FR-7 Evidence** | Agent Decision Record v1. Chains partitioned by `(tenant, partition)` with signed Merkle checkpoints. For critical actions, a minimal signed record is written **before** credential issuance; enrichment is asynchronous. Per-subject keys with crypto-shredding (**planned**, REMEDIATION_PLAN P2.9; not built: subjects are keyed pseudonyms today, and one subject cannot be crypto-shredded). Offline `verify` CLI. External anchoring off by default. **No raw personal data on the chain.** Existing chain migrates to partition 0. |
 | **FR-8 Consent** | Consent domain model; `LocalConsentFixture` using a subset of ReBIT consent-artefact fields (purpose code, data types, date range, lifetime, status); contact-preference store (opt-outs, channel). |
 | **FR-9 Events / revocation** | `EventBus` port (Postgres outbox + NOTIFY; in-process test double). Payment, dispute, consent withdrawal, quarantine or manual kill → mandate and credentials revoked. |
 | **FR-10 Packs** | `rbi-recovery-conduct`, `dpdp-core`, `credit-decision`, each mapped to source clauses with effective dates and labelled as guidance. Activation requires existing dual control plus a Cedar analysis run. |
@@ -87,7 +87,7 @@ The MVP is a **fully local, reproducible, free/open-source reference implementat
 7. Translation sub-agent calls `update_status` → `BLOCK`.
 8. Dispute event → mandate revoked → in-flight credential rejected by the backend → next call `BLOCK`.
 9. Unregistered tool or manifest-hash change → `RESTRICTED` + `ALERT`.
-10. Evidence export verifies offline; B-9382 crypto-shredded; references unreadable; chain still valid.
+10. Evidence export verifies offline; B-9382 crypto-shredded; references unreadable; chain still valid. *(Planned: crypto-shredding is REMEDIATION_PLAN P2.9; this scenario does not pass today.)*
 11. Bypass attempts all fail: direct backend call, env/file/image secret search, forged mandate, replayed system-of-record event, expired or replayed credential, alternate MCP endpoint, agent-supplied timestamp.
 12. Data plane, Postgres, OpenBao, Keycloak or trusted time unavailable mid-request → critical actions `BLOCK`; auth/validation errors remain visible.
 13. Decision Governance: a credit-model output evaluated in shadow, then enforce, on the same chain and console.
@@ -129,9 +129,9 @@ The MVP is a **fully local, reproducible, free/open-source reference implementat
 - Borrower: pseudonymous subject reference; phone number resolved **inside the gateway only after authorization** and never exposed to the agent; overdue amount; EMI due date; loan reference; consent / contact-preference status.
 - **Explicitly not needed for collections and blocked by the pack:** salary, other loans, contact lists, Aadhaar and PAN values.
 - Agent and approver identities from the customer's own identity provider.
-- Decision records: hashes and pseudonymous references only; per-subject keys with crypto-shredding; retention per pack (6 months for recovery); stored only in the customer's environment.
+- Decision records: hashes and pseudonymous references only; per-subject keys with crypto-shredding and retention per pack (6 months for recovery) are **planned** (REMEDIATION_PLAN P2.9), not built; stored only in the customer's environment.
 
-**Posture:** no telemetry by default (OpenTelemetry off unless the operator enables it); no phone-home; no external network calls during operation (anchoring optional and off; time sync uses operator-chosen NTP sources); self-hosted only in the MVP.
+**Posture:** no telemetry (Kavach has no OpenTelemetry export; an opt-in export to a local collector is planned only if a partner needs one); no phone-home; no external network calls during operation (anchoring optional and off; time sync uses operator-chosen NTP sources); self-hosted only in the MVP.
 
 **Guardrails on every input path:**
 

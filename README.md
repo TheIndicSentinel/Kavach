@@ -11,7 +11,7 @@ An agent should not hold the credential to act unless it is authorised to act. K
 | Area | Status |
 |---|---|
 | **Task Mandates**: issued only from signed system-of-record events, delegation with attenuation, revocation | ✅ library + Postgres store |
-| **Agent authorization**: Cedar policies (formally analysed with cvc5 in CI), 08:00–19:00 IST contact floor, daily caps, raw-identifier blocking | ✅ |
+| **Agent authorization**: Cedar policies (formally analysed with cvc5 in CI; the proofs cover these policies only, the rest of the system is tested, not proven), 08:00–19:00 IST contact floor, daily caps, raw-identifier blocking | ✅ |
 | **Tool registry**: signed, digest-pinned; reference-only parameters, allowlisted values, no free text | ✅ |
 | **Evidence**: signed, hash-chained decision records committed in one transaction, before anything executes | ✅ |
 | **Credentials**: nested JWT, signed then encrypted to the provider (JWS in JWE, X25519 + A256GCM), ≤ 15 s, bound to the request | ✅ |
@@ -21,7 +21,7 @@ An agent should not hold the credential to act unless it is authorised to act. K
 | **Revocation by event**: a signed payment or dispute revokes a loan's mandates, recorded as a signed evidence record | ✅ |
 | **Evidence bundles**: signed checkpoints and bundles (format 2), verified offline with keys you supply | ✅ |
 | **Developer CLI** (`kavach init`, `dev up`, `authorize`, `call`, `why`, `attack`, `demo`, `simulate`, `evidence`) | ✅ pre-alpha (`0.1.0-alpha.1`), not yet released |
-| **Agent kill switch** (restrict, quarantine, revoke; ADR-013) | 🚧 accepted design, in progress |
+| **Agent kill switch** (restrict, quarantine, revoke; ADR-013) | ✅ |
 | **Decision Governance** for credit decisions (packs, evaluate API, console, fairness, retention) | ✅ (earlier milestones) |
 
 What each guarantee covers, and what it does not, is listed in [docs/SECURITY_PROPERTIES.md](docs/SECURITY_PROPERTIES.md).
@@ -38,7 +38,7 @@ Kavach decides when an agent asks to **do** something: a tool call such as sendi
 ### Honest limits
 
 - **Real providers.** Only backends that adopt the Kavach credential format verify it themselves (the bundled mock provider does). For real WhatsApp or SMS providers, the boundary is the gateway holding the provider's own token plus network isolation.
-- **Not production-ready.** This is pre-release software: single-instance for now, HA decision open (run one instance; replicas do not converge on a pack change), no published performance figures, and no external security review yet. HSM support (PKCS#11) is tested against SoftHSM only.
+- **Not production-ready.** This is pre-release software: one active instance (active/passive with a standby is implemented, with runtime-pointer convergence and fencing; two active instances are not supported, see [HA_REFERENCE_PLAN.md](docs/HA_REFERENCE_PLAN.md)), no published performance figures, and no external security review yet. HSM support (PKCS#11) is tested against SoftHSM only.
 - **Fixtures.** The reference resolver holds synthetic numbers only; a reference vault with crypto-shredding is planned.
 
 ## Quick start
