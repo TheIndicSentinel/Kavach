@@ -509,7 +509,7 @@ Small PRs, one theme each:
 | SoR ingress | Cheap kid/format pre-check before spending the rate bucket (L-02); spend the replay guard inside the insert transaction (L-01) |
 | Error hygiene | gRPC fixed messages (L-06); agent stop responses; release lookup `.ok().flatten()` → logged, counted, fail closed (L-10); the governed model route answers an oversize body with 400, not 413 (every body rejection there is 400; found in S8 #282, owner 2026-11-29: leave as is until this batch) |
 | Headers | HSTS when TLS is on; Permissions-Policy (L-07) |
-| Ordering | Change-request approve, reject and cancel authenticate before lookup (L-05) |
+| Ordering | ~~Change-request approve, reject and cancel authenticate before lookup (L-05)~~ done with P1.6 (#289) |
 | Identity | Namespace the Cedar User id by identity source (L-04) |
 | Crypto hygiene | `subtle` compare of OAuth state (I-03); `Zeroizing` key seeds (I-01); logout audit metric (I-02) |
 | Redaction | One shared detector for PAN (case and spacing variants), UPI VPA, IFSC, with a corpus test shared by telemetry and `detect.rs` (L-08). Follow the design rule: exempt by field type, never widen the global regex |
@@ -632,8 +632,8 @@ Status values: `todo`, `blocked (Dn)`, `in progress`, `PR #`, `done (commit)`. T
 | P1.2 | `migrate` one-shot | SEC-DBOWN | 1 | new | S–M | todo (band 3) |
 | P1.3 | DB timeouts, task limits | REL-03 | 1 | 1.2 | S–M | todo (band 2; step 4 band 3) |
 | P1.4 | Task supervision | REL-04 | 1 | new | S | in progress: lease parts done in S5 (#278, `3d019ab`: deadline fence, supervised lease task, `kavach_background_task_exits_total`, `KavachBackgroundTaskExited`); non-lease tasks todo (band 2) |
-| P1.5 | DB triggers and grants (052, 053) | SEC-STATE, DATA-07 | 1 | new | S–M | in review (branch `fix/p1.5-db-invariants`): mandate and contact-counter guards, column grants, tenant-composite role-binding FKs (052); append-only credit evidence and audit tables (053); cap race at 64 on Postgres (`0a08e77`). **Follow-up:** a later migration validates the role-binding tenant keys once the MIGRATIONS.md 052 cleanup query returns no rows (until then enforced for new rows only) |
-| P1.6 | Authz route matrix test | TEST-01 | 1 | new | S–M | todo |
+| P1.5 | DB triggers and grants (052, 053) | SEC-STATE, DATA-07 | 1 | new | S–M | done: #288 (`43eb785`): mandate and contact-counter guards, column grants, tenant-composite role-binding FKs (052); append-only credit evidence and audit tables (053); cap race at 64 on Postgres (`0a08e77`). **Follow-up:** a later migration validates the role-binding tenant keys once the MIGRATIONS.md 052 cleanup query returns no rows (until then enforced for new rows only) |
+| P1.6 | Authz route matrix test | TEST-01 | 1 | new | S–M | done: #289: `route_authz_matrix.rs` over every operator, agent and SoR route; found and fixed 8 operator routes that read the body or a record before the caller; closes P2.7's L-05 (Ordering); local mutation checks in the PR |
 | P1.7 | Model timeouts, reconcile | REL-05 | 1 | new | S–M | held under D11 (a) |
 | P1.8 | Docs match code, freshness CI | DATA-08 (claims), MAINT-03 | 1 | L14, 4 (docs drift) | S | todo (D7 approved) |
 | P1.9 | CI hygiene, a11y required | OPS-SCHED, UX-01, L-14 | 1 | UI-4 | S | todo |
@@ -647,7 +647,7 @@ Status values: `todo`, `blocked (Dn)`, `in progress`, `PR #`, `done (commit)`. T
 | P2.4 | Migration rehearsal, restore drill | DATA-06 | 2 | 2 (rehearsal, drill) | M | partly on hold; held under D11 (a) |
 | P2.5 | HA Compose acceptance | HA gate | 2 | 3 (HA) | M | on hold |
 | P2.6 | Attested server image | OPS-REL | 2 | 3 (signed release) | M | todo; held under D11 (a) |
-| P2.7 | Security low batch | L-01…L-11, I-01…I-03, SEC-LOGIN | 2 | 1.3, #218 | S each | todo (goes ahead under D11) |
+| P2.7 | Security low batch | L-01…L-11, I-01…I-03, SEC-LOGIN | 2 | 1.3, #218 | S each | todo (goes ahead under D11); L-05 done with P1.6 (#289) |
 | P2.8 | Conformance suites, mutants | TEST-02, L-16, L-17 | 2 | 2 (mutants) | M | todo; held under D11 (a) |
 | P2.9 | Retention and erasure (ADR-020) | DATA-08 | 2 | new | M–L | todo (D7 approved); held under D11 (a) |
 | P2.10 | Branch protection, CODEOWNERS, external review | OPS-GOV, MAINT-01 | 2 | 3 (external review) | S + L | todo (D8 approved) |
