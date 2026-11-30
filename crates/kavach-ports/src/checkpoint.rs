@@ -816,6 +816,76 @@ mod tests {
         );
     }
 
+    /// A folder of kept checkpoints (copied off-host one by one) is checked
+    /// as one history before any of it is compared with the chain: every
+    /// copy verifies for this tenant and partition, identical copies count
+    /// once, and each links to the one before it. Two different checkpoints
+    /// for one record, or a missing link, mean a history was replaced.
+    #[test]
+    fn a_kept_folder_is_checked_as_one_history() {
+        let key = key();
+        let chain = hashes(9);
+        let first = sign(&chain, 3, None, &key);
+        let second = sign(&chain, 5, Some(&first), &key);
+        let third = sign(&chain, 7, Some(&second), &key);
+        let check = |kept: &[Checkpoint]| {
+            check_kept_set(kept, SCOPE, &keys(&key), DevKeys::Refuse)
+                .map(|set| set.iter().map(|c| c.payload.seq).collect::<Vec<_>>())
+        };
+
+        // In any order, with identical copies counted once.
+        let all = [third.clone(), first.clone(), second.clone(), second.clone()];
+        assert_eq!(check(&all), Ok(vec![3, 5, 7]));
+        // The oldest kept one may follow a checkpoint that was not copied.
+        assert_eq!(check(&[second.clone(), third.clone()]), Ok(vec![5, 7]));
+        assert_eq!(check(&[]), Ok(vec![]));
+
+        // A checkpoint missing between two kept ones.
+        assert_eq!(
+            check(&[first.clone(), third.clone()]),
+            Err(CheckpointError::KeptGap {
+                seq: 7,
+                previous: 3
+            })
+        );
+        // Two different checkpoints for record 5: one of them is from a
+        // rewritten history.
+        let mut rewritten = chain.clone();
+        rewritten[4] = "ee".repeat(32);
+        let fork = sign(&rewritten, 5, Some(&first), &key);
+        assert_eq!(
+            check(&[first.clone(), second.clone(), fork]),
+            Err(CheckpointError::KeptFork { seq: 5 })
+        );
+        // Another tenant's checkpoint does not belong in this folder.
+        let foreign = sign_checkpoint(
+            Head {
+                scope: Scope {
+                    tenant_id: "u",
+                    ..SCOPE
+                },
+                seq: 9,
+                hash: &chain[8],
+            },
+            None,
+            at(9),
+            sync(),
+            &key,
+        )
+        .unwrap();
+        assert_eq!(
+            check(&[first.clone(), second.clone(), third.clone(), foreign]),
+            Err(CheckpointError::Scope { seq: 9 })
+        );
+        // Nor does one that was edited.
+        let mut edited = second.clone();
+        edited.payload.ts = at(100);
+        assert_eq!(
+            check(&[first, edited, third]),
+            Err(CheckpointError::Hash { seq: 5 })
+        );
+    }
+
     #[test]
     fn a_segment_is_checked_from_the_checkpoint_it_follows() {
         let key = key();
