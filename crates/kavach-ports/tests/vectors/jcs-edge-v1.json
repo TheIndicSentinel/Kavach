@@ -1,0 +1,77 @@
+{
+  "description": "Edge cases for Kavach's canonical JSON (RFC 8785 with numbers restricted to safe integers), each with its expected result: accept (with the canonical form) or reject (with the reason). Added by REMEDIATION_PLAN P1.12; jcs-v1.json is unchanged. Checked by crates/kavach-ports/tests/jcs_edge_vectors.rs, conformance/test_kavach_verify.py and scripts/jose-crosscheck/edge.mjs. Duplicate member names are covered as signed tokens in crates/kavach-mandate/tests/vectors/token-edge-v1.json, where Kavach meets them.",
+  "cases": [
+    {
+      "name": "utf16-order-non-bmp-before-high-bmp",
+      "expect": "accept",
+      "input": "{\"\\uff61\":1,\"\\ud83d\\ude00\":2}",
+      "canonical": "{\"😀\":2,\"｡\":1}"
+    },
+    {
+      "name": "utf16-order-non-bmp-before-private-use",
+      "expect": "accept",
+      "input": "{\"\\ue000\":1,\"\\ud800\\udc00\":2}",
+      "canonical": "{\"𐀀\":2,\"\":1}"
+    },
+    {
+      "name": "key-escapes",
+      "expect": "accept",
+      "input": "{\"\\\"\":1,\"\\\\\":2,\"\\u001f\":3,\"\\n\":4,\"\\/\":5}",
+      "canonical": "{\"\\n\":4,\"\\u001f\":3,\"\\\"\":1,\"/\":5,\"\\\\\":2}"
+    },
+    {
+      "name": "no-unicode-normalisation",
+      "expect": "accept",
+      "input": "{\"\\u00e9\":1,\"e\":2,\"e\\u0301\":3}",
+      "canonical": "{\"e\":2,\"é\":3,\"é\":1}"
+    },
+    {
+      "name": "safe-integer-bounds",
+      "expect": "accept",
+      "input": "{\"b\":-9007199254740991,\"a\":9007199254740991}",
+      "canonical": "{\"a\":9007199254740991,\"b\":-9007199254740991}"
+    },
+    {
+      "name": "one-past-max-safe",
+      "expect": "reject",
+      "reason": "number",
+      "input": "{\"n\":9007199254740992}"
+    },
+    {
+      "name": "one-past-min-safe",
+      "expect": "reject",
+      "reason": "number",
+      "input": "{\"n\":-9007199254740992}"
+    },
+    {
+      "name": "two-past-max-safe",
+      "expect": "reject",
+      "reason": "number",
+      "input": "{\"n\":9007199254740993}"
+    },
+    {
+      "name": "past-max-safe-nested",
+      "expect": "reject",
+      "reason": "number",
+      "input": "{\"a\":[{\"b\":[9007199254740992]}]}"
+    },
+    {
+      "name": "huge-exponent",
+      "expect": "reject",
+      "reason": "number",
+      "input": "{\"n\":1e400}"
+    },
+    {
+      "name": "lone-high-surrogate",
+      "expect": "reject",
+      "reason": "string",
+      "input": "{\"s\":\"\\ud800\"}"
+    },
+    {
+      "name": "lone-low-surrogate-in-key",
+      "expect": "reject",
+      "reason": "string",
+      "input": "{\"\\udc00\":1}"
+    }
+  ]
+}
