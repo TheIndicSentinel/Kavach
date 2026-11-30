@@ -21,6 +21,7 @@ esac
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 summary=()
+passed=0
 failed=0
 skipped=0
 
@@ -30,18 +31,20 @@ run() {
   echo
   echo "== $name"
   if "$@"; then
-    summary+=("pass  $name")
+    summary+=("pass     $name")
+    passed=$((passed + 1))
   else
-    summary+=("FAIL  $name")
-    failed=1
+    summary+=("FAIL     $name")
+    failed=$((failed + 1))
   fi
 }
 
+# A skipped check is never a pass: it is printed and counted as SKIPPED.
 skip() {
   echo
-  echo "== $1: skipped ($2)"
-  summary+=("skip  $1 ($2)")
-  skipped=1
+  echo "== $1: SKIPPED ($2)"
+  summary+=("SKIPPED  $1 ($2)")
+  skipped=$((skipped + 1))
 }
 
 golden_vectors() {
@@ -69,7 +72,7 @@ if command -v node >/dev/null && [[ -d scripts/jose-crosscheck/node_modules ]]; 
   run "Independent cross-check (Node: jose, canonicalize)" node_crosscheck
 else
   skip "Independent cross-check (Node: jose, canonicalize)" \
-    "needs node and: cd scripts/jose-crosscheck && npm ci --ignore-scripts"
+    "Node packages not installed; CI runs it; to run it here: cd scripts/jose-crosscheck && npm ci --ignore-scripts"
 fi
 run "Attack catalogue (kavach-attacks)" cargo test --locked -q -p kavach-attacks
 run "Simulation oracle (kavach-sim)" cargo test --locked -q -p kavach-sim oracle::
@@ -81,12 +84,14 @@ if [[ -x $cvc5 ]]; then
     env CVC5="$cvc5" cargo run --locked -q -p kavach-cedar-analysis
 else
   skip "Agent policy analysis (kavach-cedar-analysis, cvc5)" \
-    "needs cvc5: scripts/fetch-cvc5.sh, or set CVC5"
+    "cvc5 not installed; CI runs it"
+  echo "   to run it here: scripts/fetch-cvc5.sh, or set CVC5"
 fi
 
 echo
 echo "== Summary"
 printf '%s\n' "${summary[@]}"
+echo "$passed passed, $failed failed, $skipped skipped"
 if [[ $failed -ne 0 ]]; then
   exit 1
 fi

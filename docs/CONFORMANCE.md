@@ -7,7 +7,7 @@ scripts/conformance.sh                 # run everything this machine can
 scripts/conformance.sh --require-all   # treat a skipped check as a failure
 ```
 
-It adds no new test framework. It runs the checks that already exist, and CI runs each of them on every pull request that changes code. The script downloads nothing. If a check needs a tool this machine lacks, the script skips it and prints how to get the tool. It exits 0 when no check failed; with `--require-all`, a skipped check also counts as a failure. (REMEDIATION_PLAN P1.12.)
+It adds no new test framework. It runs the checks that already exist, and CI runs each of them on every pull request that changes code. The script downloads nothing. If a check needs a tool this machine lacks, the script skips it and prints how to get the tool. A skipped check is never reported as a pass. It prints `SKIPPED (<why>)`, for example `SKIPPED (cvc5 not installed; CI runs it)`, and the summary counts it under skipped (`N passed, N failed, N skipped`). The script exits 0 when no check failed; with `--require-all`, a skipped check also counts as a failure. (REMEDIATION_PLAN P1.12.)
 
 ## What it runs
 
@@ -19,7 +19,7 @@ It adds no new test framework. It runs the checks that already exist, and CI run
 | Attack catalogue (`kavach-attacks`) | Each catalogued attack is refused | Format, Clippy, Test | yes |
 | Simulation oracle (`kavach-sim`, `oracle::`) | The oracle that judges simulated runs (modelled from the product's rules, not from Kavach's code) behaves as specified | Format, Clippy, Test | yes |
 | Port conformance suites (`kavach-ports-testkit`, `kavach-keys`) | Every adapter of a port passes the same contract tests | Format, Clippy, Test, which also runs the Postgres-backed suites | in-memory and key adapters only; the Postgres-backed suites skip without `KAVACH_TEST_DATABASE_URL`, and the script does not start a database |
-| Agent policy analysis (`kavach-cedar-analysis`, cvc5) | The agent policy properties hold for every input, not just the tested ones | Agent policy analysis (Cedar + cvc5) | if `CVC5` is set or `.tools/cvc5/bin/cvc5` exists (`scripts/fetch-cvc5.sh`); skipped otherwise |
+| Agent policy analysis (`kavach-cedar-analysis`, cvc5) | The agent policy properties hold for every input, not just the tested ones | Agent policy analysis (Cedar + cvc5) | if `CVC5` is set or `.tools/cvc5/bin/cvc5` exists (`scripts/fetch-cvc5.sh`); otherwise `SKIPPED (cvc5 not installed; CI runs it)` |
 
 Run only in CI, never by the script: the SoftHSM suites and the HA shared-Postgres outage test, both in the "Format, Clippy, Test" job. The weekly acceptance gate also runs the attack catalogue against a running dev stack.
 
