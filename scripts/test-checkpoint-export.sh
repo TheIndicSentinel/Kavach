@@ -110,7 +110,10 @@ for attempt in $(seq 1 10); do
   sleep 5
 done
 [[ $status -eq 0 ]] || fail "the bundle did not verify against the kept checkpoints (exit $status)"
-grep -q '^  kept checkpoints: [1-9]' bundle/offhost/report-clean.txt || fail "the report names no kept checkpoints"
+# One kept checkpoint reads "kept checkpoint: matches at record N"; more
+# read "kept checkpoints: K, the newest matches record N".
+grep -Eq '^  kept checkpoints?: (matches at record|[1-9][0-9]*, the newest matches record) [1-9]' \
+  bundle/offhost/report-clean.txt || fail "the report names no kept checkpoint that matches"
 pass "the bundle verifies against every kept checkpoint (exit 0)"
 
 step "2. the upload credential is write-only; the fetch credential is read-only"
