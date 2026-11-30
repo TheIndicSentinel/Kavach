@@ -19,6 +19,7 @@
 #   docker compose run --rm test-agent                  # the probe; exit status = result
 #   docker compose run --rm database-tls-probe          # Postgres refuses plaintext
 #   docker compose run --rm export-evidence             # export as the auditor, verify offline
+#   ../../scripts/test-checkpoint-export.sh             # off-host checkpoints (profile offhost)
 #   docker compose down -v
 
 name: kavach-isolation
@@ -240,6 +241,127 @@ services:
     networks:
       backend_net:
         ipv4_address: 172.30.20.42
+
+  # ---- Off-host checkpoints (P1.11), profile "offhost" --------------------
+  # Driven by scripts/test-checkpoint-export.sh. Every value below is a
+  # development value for this stack only.
+  #
+  #   object-store       .44  the bucket (silo, dev and test only)
+  #   checkpoint-export  .45  kavach_auditor -> outbox
+  #   checkpoint-upload  .46  outbox -> bucket, write-only credential
+  #   s3-client          .47  the AWS CLI, credentials given per run
+  #   offhost-auditor    .48  export and verify, as the auditor
+  #   object-store-setup .49  bucket, lock, users (silo's admin API)
+
+  # DEVELOPMENT AND TEST ONLY. pgsty/silo, a MinIO fork, is licensed under
+  # the GNU AGPLv3; it is never part of the Kavach image or the pilot stack.
+  # A deployment brings its own S3 store with object lock.
+  object-store:
+    image: pgsty/silo:RELEASE.2026-11-12T00-00-00Z@sha256:c20d112390b9a9ce8c11b8af95ad35bcaa62f4759663c09c936cd8d2b511f329
+    profiles: ["offhost"]
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: kavach-dev-store-root
+      MINIO_ROOT_PASSWORD: kavach-dev-store-root-password
+    networks:
+      backend_net:
+        ipv4_address: 172.30.20.44
+
+  object-store-setup:
+    image: pgsty/silo:RELEASE.2026-11-12T00-00-00Z@sha256:c20d112390b9a9ce8c11b8af95ad35bcaa62f4759663c09c936cd8d2b511f329
+    profiles: ["offhost"]
+    entrypoint: ["sh", "/usr/local/bin/object-store-setup.sh"]
+    environment:
+      OBJECT_STORE_URL: http://172.30.20.44:9000
+      OBJECT_STORE_ROOT_USER: kavach-dev-store-root
+      OBJECT_STORE_ROOT_PASSWORD: kavach-dev-store-root-password
+      CHECKPOINT_WRITER_SECRET: kavach-dev-checkpoint-writer
+      CHECKPOINT_READER_SECRET: kavach-dev-checkpoint-reader
+      KAVACH_CHECKPOINT_BUCKET: kavach-checkpoints
+    volumes:
+      - ./object-store-setup.sh:/usr/local/bin/object-store-setup.sh:ro
+    networks:
+      backend_net:
+        ipv4_address: 172.30.20.49
+
+  checkpoint-export:
+    image: kavach:local
+    profiles: ["offhost"]
+    user: "10001:10001"
+    entrypoint: ["sh", "/usr/local/bin/checkpoint-export.sh"]
+    healthcheck:
+      disable: true
+    environment:
+      KAVACH_AUDITOR_DATABASE_URL: postgres://kavach_auditor:kavach-isolation-auditor@postgres:5432/kavach
+      KAVACH_DATABASE_CA: /auditor/database-ca.pem
+      # The test runs every 5 s; the default is 60 (docs/INSTALL.md).
+      KAVACH_CHECKPOINT_EXPORT_INTERVAL_SECONDS: "5"
+      KAVACH_CHECKPOINT_OUTBOX: /var/lib/kavach/outbox
+      KAVACH_CHECKPOINT_METRICS_DIR: /var/lib/kavach/metrics
+    volumes:
+      - ./bundle/auditor/database-ca.pem:/auditor/database-ca.pem:ro
+      - ../checkpoint-offhost/checkpoint-export.sh:/usr/local/bin/checkpoint-export.sh:ro
+      - ./bundle/offhost/outbox:/var/lib/kavach/outbox
+      - ./bundle/offhost/metrics:/var/lib/kavach/metrics
+    networks:
+      backend_net:
+        ipv4_address: 172.30.20.45
+
+  checkpoint-upload:
+    image: amazon/aws-cli:2.42.7@sha256:ada60c30ec4b9883051944b5bdc75a4cf3f7efd848b5e106a70bb4bdef373aa0
+    profiles: ["offhost"]
+    user: "10001:10001"
+    entrypoint: ["bash", "/usr/local/bin/checkpoint-upload.sh"]
+    environment:
+      HOME: /tmp
+      AWS_ACCESS_KEY_ID: kavach-checkpoint-writer
+      AWS_SECRET_ACCESS_KEY: kavach-dev-checkpoint-writer
+      AWS_DEFAULT_REGION: us-east-1
+      KAVACH_CHECKPOINT_BUCKET: kavach-checkpoints
+      KAVACH_CHECKPOINT_S3_ENDPOINT: http://172.30.20.44:9000
+      KAVACH_CHECKPOINT_UPLOAD_INTERVAL_SECONDS: "5"
+      KAVACH_CHECKPOINT_OUTBOX: /var/lib/kavach/outbox
+      KAVACH_CHECKPOINT_METRICS_DIR: /var/lib/kavach/metrics
+    volumes:
+      - ../checkpoint-offhost/checkpoint-upload.sh:/usr/local/bin/checkpoint-upload.sh:ro
+      - ./bundle/offhost/outbox:/var/lib/kavach/outbox
+      - ./bundle/offhost/metrics:/var/lib/kavach/metrics
+    networks:
+      backend_net:
+        ipv4_address: 172.30.20.46
+
+  # The AWS CLI for the test's checks and fetches; no credential of its own.
+  s3-client:
+    image: amazon/aws-cli:2.42.7@sha256:ada60c30ec4b9883051944b5bdc75a4cf3f7efd848b5e106a70bb4bdef373aa0
+    profiles: ["offhost"]
+    user: "10001:10001"
+    environment:
+      HOME: /tmp
+      AWS_DEFAULT_REGION: us-east-1
+    volumes:
+      - ../../scripts/fetch-kept-checkpoints.sh:/usr/local/bin/fetch-kept-checkpoints.sh:ro
+      - ./bundle/offhost:/offhost
+    networks:
+      backend_net:
+        ipv4_address: 172.30.20.47
+
+  # Export and verify as the auditor, against the fetched kept checkpoints.
+  offhost-auditor:
+    image: kavach:local
+    profiles: ["offhost"]
+    user: "10001:10001"
+    healthcheck:
+      disable: true
+    entrypoint: ["sh", "-c"]
+    environment:
+      KAVACH_AUDITOR_DATABASE_URL: postgres://kavach_auditor:kavach-isolation-auditor@postgres:5432/kavach
+      KAVACH_DATABASE_CA: /auditor/database-ca.pem
+    volumes:
+      - ./bundle/auditor:/auditor:ro
+      - ./bundle/offhost:/offhost
+    networks:
+      backend_net:
+        ipv4_address: 172.30.20.48
 
   # One-shot: Postgres must refuse plaintext, and its certificate must
   # verify only with the dev CA and only for its own names. Uses psql from
