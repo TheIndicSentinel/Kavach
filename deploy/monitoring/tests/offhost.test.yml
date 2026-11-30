@@ -1,0 +1,61 @@
+# promtool unit test of the off-host checkpoint alerts:
+#   promtool test rules deploy/monitoring/tests/offhost.test.yml
+# (run in CI by .github/workflows/isolation.yml). A gauge that keeps up with
+# the clock stays silent; one that stops moving fires after its threshold
+# and `for`.
+rule_files:
+  - ../kavach-alerts.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      # Fresh throughout: the value is the sample's own time.
+      - series: 'kavach_checkpoint_export_last_success_timestamp_seconds{job="node"}'
+        values: '0+60x40'
+      # Stops at 300 s (minute 5): over 900 s old from minute 20, firing from 25.
+      - series: 'kavach_checkpoint_offhost_last_success_timestamp_seconds{job="node"}'
+        values: '0+60x5 300x35'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: KavachCheckpointExportStale
+        exp_alerts: []
+      - eval_time: 22m
+        alertname: KavachCheckpointOffhostStale
+        exp_alerts: []
+      - eval_time: 27m
+        alertname: KavachCheckpointOffhostStale
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: node
+            exp_annotations:
+              summary: No checkpoint has reached the off-host bucket for over 15 minutes
+              description: >-
+                checkpoint-upload has not emptied its outbox. Until it does, the newest
+                checkpoints exist only on this host, and someone with the database could
+                remove the newest records unseen. Check the job's log (`checkpoint-upload:`),
+                the bucket and the upload credential.
+
+  - interval: 1m
+    input_series:
+      # Stops at 0 s: over 600 s old from minute 11, firing from 16.
+      - series: 'kavach_checkpoint_export_last_success_timestamp_seconds{job="node"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: KavachCheckpointExportStale
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: KavachCheckpointExportStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node
+            exp_annotations:
+              summary: checkpoint-export has not completed a run for over 10 minutes
+              description: >-
+                New checkpoints are not reaching the outbox, so they are not being kept
+                off-host. Check the job's log (`checkpoint-export:`) and the auditor role's
+                access to Postgres.
