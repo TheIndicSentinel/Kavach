@@ -636,7 +636,7 @@ Status values: `todo`, `blocked (Dn)`, `in progress`, `PR #`, `done (commit)`. T
 | P1.5 | DB triggers and grants (052, 053) | SEC-STATE, DATA-07 | 1 | new | S–M | done: #288 (`43eb785`): mandate and contact-counter guards, column grants, tenant-composite role-binding FKs (052); append-only credit evidence and audit tables (053); cap race at 64 on Postgres (`0a08e77`). **Follow-up done:** #290: migration 054 validates the role-binding tenant keys for every row and refuses the upgrade, naming the MIGRATIONS.md 052 cleanup query, while pre-P0.8 cross-tenant bindings remain |
 | P1.6 | Authz route matrix test | TEST-01 | 1 | new | S–M | done: #289: `route_authz_matrix.rs` over every operator, agent and SoR route; found and fixed 8 operator routes that read the body or a record before the caller; closes P2.7's L-05 (Ordering); local mutation checks in the PR |
 | P1.7 | Model timeouts, reconcile | REL-05 | 1 | new | S–M | held under D11 (a) |
-| P1.8 | Docs match code, freshness CI | DATA-08 (claims), MAINT-03 | 1 | L14, 4 (docs drift) | S | todo (D7 approved) |
+| P1.8 | Docs match code, freshness CI | DATA-08 (claims), MAINT-03 | 1 | L14, 4 (docs drift) | S | done (band 1): `docs/align-claims-2026-11`, every row of the P1.8 table plus `scripts/check-docs-freshness.sh` in CI |
 | P1.9 | CI hygiene, a11y required | OPS-SCHED, UX-01, L-14 | 1 | UI-4 | S | todo |
 | P1.10 | Compose hardening | L-13 | 1 | new | S | todo (band 3) |
 | P1.11 | Scheduled off-host checkpoint export | ADR-005 §13 gap, SLO E-4 | 1 | new | M | done (band 1): #291 verifier folder form; PR 2 jobs, fetch of every version, alerts, CI test (write-only credential, lock, fork, truncation) |
@@ -667,3 +667,4 @@ Status values: `todo`, `blocked (Dn)`, `in progress`, `PR #`, `done (commit)`. T
 - 2026-11-27 (decisions): owner approved D12 (a), D13 (a) (D11 already applied as (a)) and the §5A list (MVP.1–MVP.5, with its order) as recommended. §5A work still starts only on a day-30 go; P1.13 is band 3, after P0.7.
 - 2026-11-29: P1.13 gains the S7 follow-up: `checkpoint-key-init` and the credit checkpoint-key requirement apply only with the credit feature on.
 - 2026-11-30: P1.11 as built (owner decisions on #291): two jobs (export as `kavach_auditor`, create-only upload with a write-only credential), every object version fetched, `pgsty/silo` and `amazon/aws-cli` for CI, effort M; P1.11 done.
+- 2026-11-30 (later): P1.8 done, the last item of band 1. The trust-model mapping is stated once (a property holds in the vendor-managed model unless its row says otherwise; only the off-host checkpoint row needs the customer-verifiable model), not as a new column on every row. Band 2 starts with P1.12.
