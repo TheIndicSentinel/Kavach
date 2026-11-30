@@ -632,7 +632,7 @@ Status values: `todo`, `blocked (Dn)`, `in progress`, `PR #`, `done (commit)`. T
 | P1.2 | `migrate` one-shot | SEC-DBOWN | 1 | new | S–M | todo (band 3) |
 | P1.3 | DB timeouts, task limits | REL-03 | 1 | 1.2 | S–M | todo (band 2; step 4 band 3) |
 | P1.4 | Task supervision | REL-04 | 1 | new | S | in progress: lease parts done in S5 (#278, `3d019ab`: deadline fence, supervised lease task, `kavach_background_task_exits_total`, `KavachBackgroundTaskExited`); non-lease tasks todo (band 2) |
-| P1.5 | DB triggers and grants (052, 053) | SEC-STATE, DATA-07 | 1 | new | S–M | in review (branch `fix/p1.5-db-invariants`): mandate and contact-counter guards, column grants, tenant-composite role-binding FKs (052); append-only credit evidence and audit tables (053); cap race at 64 |
+| P1.5 | DB triggers and grants (052, 053) | SEC-STATE, DATA-07 | 1 | new | S–M | in review (branch `fix/p1.5-db-invariants`): mandate and contact-counter guards, column grants, tenant-composite role-binding FKs (052); append-only credit evidence and audit tables (053); cap race at 64 on Postgres (`0a08e77`). **Follow-up:** a later migration validates the role-binding tenant keys once the MIGRATIONS.md 052 cleanup query returns no rows (until then enforced for new rows only) |
 | P1.6 | Authz route matrix test | TEST-01 | 1 | new | S–M | todo |
 | P1.7 | Model timeouts, reconcile | REL-05 | 1 | new | S–M | held under D11 (a) |
 | P1.8 | Docs match code, freshness CI | DATA-08 (claims), MAINT-03 | 1 | L14, 4 (docs drift) | S | todo (D7 approved) |
