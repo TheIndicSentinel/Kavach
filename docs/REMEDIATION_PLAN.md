@@ -628,11 +628,11 @@ Status values: `todo`, `blocked (Dn)`, `in progress`, `PR #`, `done (commit)`. T
 | P0.3 | `/proxy` remove or gate (S8) | SEC-PROXY | 0 | new | S | done in S8 (#282, `b9a2453`): route removed, 404 + no-ungoverned-forward test first, SECOND_REVIEW row, CHANGELOG Breaking line |
 | P0.8 | Tenant in change requests (S6) | TEN-01 | 0 | new | S | done: fixed test-first in S6 (#279, `afc86c4`; memory + Postgres red→green, cross-tenant approve 404); audit rows also bind the tenant |
 | P0.9 | Docker context, healthcheck | SEC-CTX, OPS-HC | 0 | new | S | done 2026-11-24: #267 merged (`244feef`); context check runs in CI (isolation.yml) |
-| P1.1 | Hardening by default, loopback | CFG-01 | 1 | 1.1 | S–M | in review (branch `fix/p1.1-secure-by-default`). Owner 2026-11-30: loopback rule narrowed to `principal_header` and `access_control_none` (any listener, whatever the flags); `--insecure-dev` no longer accepts the header with OIDC or mTLS configured; the pilot API terminates TLS (`scripts/pilot-api-tls.sh`, `kavach-probe` healthcheck, HA script over https) |
+| P1.1 | Hardening by default, loopback | CFG-01 | 1 | 1.1 | S–M | done: #287 (`70f35d1`), failing tests first (`15701c5`), CI green including the hardened HA compose start over TLS. Owner 2026-11-30: loopback rule narrowed to `principal_header` and `access_control_none` (any listener, whatever the flags); `--insecure-dev` no longer accepts the header with OIDC or mTLS configured; the pilot API terminates TLS (`scripts/pilot-api-tls.sh`, `kavach-probe` healthcheck, HA script over https) |
 | P1.2 | `migrate` one-shot | SEC-DBOWN | 1 | new | S–M | todo (band 3) |
 | P1.3 | DB timeouts, task limits | REL-03 | 1 | 1.2 | S–M | todo (band 2; step 4 band 3) |
 | P1.4 | Task supervision | REL-04 | 1 | new | S | in progress: lease parts done in S5 (#278, `3d019ab`: deadline fence, supervised lease task, `kavach_background_task_exits_total`, `KavachBackgroundTaskExited`); non-lease tasks todo (band 2) |
-| P1.5 | DB triggers and grants (052, 053) | SEC-STATE, DATA-07 | 1 | new | S–M | todo |
+| P1.5 | DB triggers and grants (052, 053) | SEC-STATE, DATA-07 | 1 | new | S–M | in review (branch `fix/p1.5-db-invariants`): mandate and contact-counter guards, column grants, tenant-composite role-binding FKs (052); append-only credit evidence and audit tables (053); cap race at 64 |
 | P1.6 | Authz route matrix test | TEST-01 | 1 | new | S–M | todo |
 | P1.7 | Model timeouts, reconcile | REL-05 | 1 | new | S–M | held under D11 (a) |
 | P1.8 | Docs match code, freshness CI | DATA-08 (claims), MAINT-03 | 1 | L14, 4 (docs drift) | S | todo (D7 approved) |
