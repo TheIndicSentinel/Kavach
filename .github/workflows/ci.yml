@@ -211,6 +211,16 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # fuzz/ is outside the workspace, so the steps above never reach it and
+      # an API change can break every fuzz target unseen until the weekly run
+      # (it did, 2026-11-18 to 2026-11-30). Checked here on every code PR;
+      # `--target-dir target` reuses the workspace build and its cache.
+      - name: Fuzz crate format
+        run: cargo fmt --manifest-path fuzz/Cargo.toml -- --check
+
+      - name: Fuzz targets compile
+        run: cargo check --manifest-path fuzz/Cargo.toml --bins --target-dir target
+
       # SoftHSM2 for the PKCS#11 key provider's tests (crates/kavach-keys-pkcs11).
       # Its EdDSA support is proven by scripts/softhsm-eddsa-probe.sh.
       - name: Install SoftHSM2

@@ -75,3 +75,12 @@ jobs:
           name: sbom-${{ github.sha }}
           path: sbom/
           retention-days: 90
+
+  # A failed scheduled run opens or updates an issue (scheduled-failure.yml).
+  report-failure:
+    needs: [advisories, sbom]
+    if: failure() && github.event_name == 'schedule'
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/scheduled-failure.yml

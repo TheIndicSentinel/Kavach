@@ -130,3 +130,12 @@ jobs:
         if: always()
         working-directory: deploy/agent-stack
         run: docker compose --profile offhost down -v || true
+
+  # A failed scheduled run opens or updates an issue (scheduled-failure.yml).
+  report-failure:
+    needs: [isolation]
+    if: failure() && github.event_name == 'schedule'
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/scheduled-failure.yml

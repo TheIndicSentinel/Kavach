@@ -78,10 +78,7 @@ fn fixture() -> &'static Fixture {
                 ),
                 key(SIGNING_KID, ours),
             ]),
-            provider: DecryptionKey::from_bytes(
-                v["provider_jwk"]["kid"].as_str().unwrap(),
-                secret,
-            ),
+            provider: DecryptionKey::from_bytes(v["provider_jwk"]["kid"].as_str().unwrap(), secret),
         }
     })
 }
@@ -99,7 +96,8 @@ fuzz_target!(|data: &[u8]| {
             (token.to_string(), None)
         }
         1 => {
-            let header = format!(r#"{{"alg":"EdDSA","kid":"{SIGNING_KID}","typ":"{TYP_CREDENTIAL}"}}"#);
+            let header =
+                format!(r#"{{"alg":"EdDSA","kid":"{SIGNING_KID}","typ":"{TYP_CREDENTIAL}"}}"#);
             let jws = sign_raw(&SIGNING_SEED, header.as_bytes(), rest);
             let Ok(token) = encrypt(
                 jws.as_bytes(),
@@ -135,13 +133,19 @@ fuzz_target!(|data: &[u8]| {
     };
     let now = f.now.timestamp();
     assert_eq!(claims.aud, f.audience, "opened for another audience");
-    assert!(claims.exp > claims.iat && claims.exp - claims.iat <= 15, "lifetime");
+    assert!(
+        claims.exp > claims.iat && claims.exp - claims.iat <= 15,
+        "lifetime"
+    );
     assert!(now < claims.exp, "expired credential opened");
     if let Some(send_by) = claims.send_by {
         assert!(now < send_by && claims.exp <= send_by, "past send_by");
     }
     if let Some(signed) = signed_claims {
         let canonical = kavach_ports::jcs::to_vec(&claims).unwrap();
-        assert_eq!(canonical, signed, "claims are not the canonical form of what was signed");
+        assert_eq!(
+            canonical, signed,
+            "claims are not the canonical form of what was signed"
+        );
     }
 });
