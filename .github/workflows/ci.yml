@@ -182,8 +182,10 @@ jobs:
       # dependencies through CARGO_TARGET_DIR), starts the stack against the
       # Postgres service in a schema of its own, and seeds it. Then every demo
       # user signs in through the test IdP's "Sign in as" page and opens every
-      # page (console/e2e/signin.demo.ts), and `demo.sh stop` drops the schema.
-      - name: demo.sh from a fresh clone, signed in as each user
+      # page (console/e2e/signin.demo.ts); scripts/attack-demo.sh walks the
+      # nine attack steps against it (REMEDIATION_PLAN P1.12; it builds
+      # kavach-evidence for step 9); and `demo.sh stop` drops the schema.
+      - name: demo.sh from a fresh clone, signed in as each user, and the attack walkthrough
         env:
           KAVACH_DEMO_DATABASE_URL: postgres://kavach:kavach-ci@localhost:5432/kavach_test
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
@@ -195,6 +197,7 @@ jobs:
           trap '"$clone/scripts/demo.sh" stop' EXIT
           "$clone/scripts/demo.sh"
           (cd console && npm run test:demo)
+          "$clone/scripts/attack-demo.sh"
 
       # Production npm dependency licence allowlist (PRD NFR-1). OFL-1.1 covers the
       # @fontsource fonts; MPL-2.0 covers build-time CSS tooling (lightningcss) that is
