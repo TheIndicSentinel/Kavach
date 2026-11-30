@@ -2,6 +2,7 @@
 
 **Status:** approved by owner; implementation in progress. Slice 1 adds distinct mandate-bound Cedar actions; model proxy invocation remains outside this governed path until evidence and routing slices are complete.
 **Scope:** FR-13 reference collections and translation models only.
+**Not yet (2026-11-30):** an invocation whose outcome is never written (the client timed out, or the process stopped during the call) is **not** marked `unknown`: the ADR-017 reconciler does not cover model invocations, and the model call's timeout (180 s) is longer than the default request timeout (30 s). The fix is REMEDIATION_PLAN P1.7, held under D11. Until it lands, read "timeout remains `unknown`" below as the target, not the behaviour.
 
 ## Problem
 

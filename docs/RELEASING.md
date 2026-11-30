@@ -23,7 +23,7 @@ A pull request that changes the workflow, or a manual run (*Actions → Release 
 
 ## Cutting a release (owner only, after name clearance)
 
-**Before tagging, on a Mac:** `cargo test -p kavach-cli --locked -- --skip evidence_export_from_postgres`. The `CLI on macOS` workflow runs on demand only (macOS minutes are billed at about ten times Linux, which a private repository's free allowance cannot carry per push), so this local run, or one dispatch of that workflow, is the macOS gate. Run the 20x *Acceptance gate* and *Network isolation* once on the release head as well.
+**Before tagging, on a Mac:** `cargo test -p kavach-cli --locked -- --skip evidence_export_from_postgres`. The `CLI on macOS` workflow runs on demand only, so this local run, or one dispatch of that workflow, is the macOS gate. (It was made on-demand while the repository was private and macOS minutes counted against a free allowance; the repository has been public since 2026-11-16, so running it per push is now possible and still open.) Run the 20x *Acceptance gate* and *Network isolation* once on the release head as well.
 
 1. **Version.** Set `[workspace.package] version` in `Cargo.toml`, and the internal dependency versions in `[workspace.dependencies]`, to the new `0.1.0-alpha.N`. Check: `cargo build -p kavach-cli && target/debug/kavach --version`.
 2. **Changelog.** Move the `[Unreleased]` entries in `CHANGELOG.md` under a heading for the version.

@@ -33,7 +33,6 @@ References: modular monolith pattern (Sam Newman), "monolith first" for unproven
 |---|---|---|
 | `kavach-domain` | Types, invariants, no I/O | Never — shared kernel |
 | `kavach-policy` | CEL load/eval, pack versioning | Possible |
-| `kavach-detect` | PII detectors (trait + finance impl) | Possible |
 | `kavach-evidence` | Hash chain, verify CLI | Possible |
 | `kavach-evaluate` | Pipeline orchestration | Core |
 | `kavach-api` | HTTP + gRPC servers | Deploy unit 1 |
@@ -71,9 +70,8 @@ Extract when justified:
 
 Sector-agnostic **types** from day one (`sector` field, pack-driven rules). v1 ships **finance pack only**. No detector marketplace, no `packs/general/v0.yaml`, no plugin loader in A/B.
 
-`kavach-detect`: one trait, one finance implementation (Aadhaar/PAN/UPI/IFSC). General detectors in Milestone C.
 
-*Amendment (2026-10, H0):* `kavach-detect` has **not been created yet**; detectors are planned with the agent risk work (MVP M4). Crates added since this ADR: `kavach-ports`, `kavach-ports-testkit`, `kavach-keys`, `kavach-mandate`, `kavach-authz`, `kavach-cedar-analysis` (CI-only).
+*Amendment (2026-10, H0; updated 2026-11-30):* there is no `kavach-detect` crate. The raw-identifier detectors live in the agent authorization path (`kavach-dataplane`; see SECURITY_PROPERTIES, *Agent authorization core*). Crates added since this ADR: `kavach-ports`, `kavach-ports-testkit`, `kavach-keys`, `kavach-mandate`, `kavach-authz`, `kavach-cedar-analysis` (CI-only).
 
 ## Consequences
 
