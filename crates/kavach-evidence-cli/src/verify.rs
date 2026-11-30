@@ -15,7 +15,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use kavach_ports::agent_evidence::DevKeys;
 use kavach_ports::bundle::{
     undefined_checkpoint_member, undefined_outcome_member, undefined_record_member, FileEntry,
@@ -203,6 +203,112 @@ pub fn load_kept(path: &Path) -> Result<Checkpoint, VerifyError> {
     serde_json::from_str(text.trim())
         .or_else(|_| serde_json::from_str(last))
         .map_err(|e| VerifyError::Kept(e.to_string()))
+}
+
+/// The largest kept checkpoint file read (a checkpoint is well under 1 KiB).
+const MAX_KEPT_FILE: u64 = 64 * 1024;
+/// The most files a kept-checkpoint folder may hold.
+const MAX_KEPT_FILES: usize = 100_000;
+
+/// Reads a folder of kept checkpoints, as `scripts/fetch-kept-checkpoints.sh`
+/// leaves it: one checkpoint per `.json` file. Everything in it came from
+/// outside, so anything else is refused, not skipped: an entry that is not
+/// a regular file (a symbolic link included), a name without `.json`, a
+/// file over 64 KiB, more than one line, a repeated or undefined member.
+/// A folder inside the bundle is refused: kept checkpoints are never taken
+/// from what is being verified.
+pub fn load_kept_dir(path: &Path, bundle: &Path) -> Result<Vec<Checkpoint>, VerifyError> {
+    let canonical = |p: &Path| fs::canonicalize(p).map_err(io(p.display().to_string()));
+    if canonical(path)?.starts_with(canonical(bundle)?) {
+        return Err(VerifyError::Kept(
+            "the kept-checkpoint folder is inside the bundle; kept checkpoints must come from \
+             the operator, never from the bundle"
+                .into(),
+        ));
+    }
+    let mut names = Vec::new();
+    for entry in fs::read_dir(path).map_err(io(path.display().to_string()))? {
+        let entry = entry.map_err(io(path.display().to_string()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // `DirEntry::file_type` does not follow a symbolic link.
+        let kind = entry.file_type().map_err(io(name.clone()))?;
+        if !kind.is_file() {
+            return Err(VerifyError::Kept(format!("{name}: not a regular file")));
+        }
+        // Exactly `.json`, as the fetch script names them and as the
+        // Python verifier checks: a `.JSON` file is not one of ours.
+        #[allow(clippy::case_sensitive_file_extension_comparisons)]
+        let ours = name.ends_with(".json");
+        if !ours {
+            return Err(VerifyError::Kept(format!(
+                "{name}: only .json files of one checkpoint each belong in the folder"
+            )));
+        }
+        names.push(name);
+        if names.len() > MAX_KEPT_FILES {
+            return Err(VerifyError::Kept(format!(
+                "the folder holds more than {MAX_KEPT_FILES} files"
+            )));
+        }
+    }
+    if names.is_empty() {
+        return Err(VerifyError::Kept("the folder holds no checkpoints".into()));
+    }
+    names.sort();
+    names
+        .iter()
+        .map(|name| {
+            let file = path.join(name);
+            let size = fs::metadata(&file).map_err(io(name.clone()))?.len();
+            if size > MAX_KEPT_FILE {
+                return Err(VerifyError::Kept(format!("{name}: too large")));
+            }
+            let bytes = fs::read(&file).map_err(io(name.clone()))?;
+            let body = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+            if body.contains(&b'\n') {
+                return Err(VerifyError::Kept(format!(
+                    "{name}: more than one line; a file holds one checkpoint"
+                )));
+            }
+            let kept: Checkpoint =
+                parse_strict(body).map_err(|e| VerifyError::Kept(format!("{name}: {e}")))?;
+            let value: serde_json::Value = serde_json::from_slice(body)
+                .map_err(|e| VerifyError::Kept(format!("{name}: {e}")))?;
+            match undefined_checkpoint_member(&value) {
+                Some(reason) => Err(VerifyError::Kept(format!("{name}: {reason}"))),
+                None => Ok(kept),
+            }
+        })
+        .collect()
+}
+
+/// The largest `--max-checkpoint-age`: ten years.
+const MAX_AGE_SECONDS: i64 = 3650 * 86_400;
+
+/// `--max-checkpoint-age`: a whole number above zero and one unit, `s`,
+/// `m`, `h` or `d` (`90m`, `2h`, `1d`), at most ten years.
+pub fn parse_age(text: &str) -> Result<TimeDelta, String> {
+    let bad = || {
+        format!(
+            "{text:?}: give a whole number above zero and s, m, h or d (e.g. 2h), at most 3650d"
+        )
+    };
+    let (number, unit) = text.split_at(text.len().saturating_sub(1));
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
+    let n: i64 = number.parse().map_err(|_| bad())?;
+    let seconds_per = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        _ => return Err(bad()),
+    };
+    n.checked_mul(seconds_per)
+        .filter(|seconds| (1..=MAX_AGE_SECONDS).contains(seconds))
+        .and_then(TimeDelta::try_seconds)
+        .ok_or_else(bad)
 }
 
 /// One line, at most [`MAX_LINE`] bytes, without its line feed.
@@ -415,6 +521,11 @@ pub struct VerifyRequest<'a> {
     pub keys: &'a Path,
     /// A checkpoint kept out of band, to compare the chain with.
     pub expect_checkpoint: Option<&'a Path>,
+    /// A folder of kept checkpoints (untrusted input), compared together
+    /// with `expect_checkpoint` if both are given.
+    pub kept_checkpoints: Option<&'a Path>,
+    /// The newest kept checkpoint may be at most this old at `now`.
+    pub max_checkpoint_age: Option<TimeDelta>,
     /// Accept `dev-` keys: a development stack is being verified.
     pub dev: bool,
     /// The reference time for "this allow's credential has expired".
@@ -432,7 +543,20 @@ pub fn verify_dir(request: &VerifyRequest<'_>) -> Result<BundleReport, VerifyErr
     let manifest = read_manifest(dir)?;
     check_layout(dir, manifest.payload.version)?;
     let TrustedKeys { keys, validity } = load_trusted_keys(request.keys, dir)?;
-    let kept = request.expect_checkpoint.map(load_kept).transpose()?;
+    let mut kept: Vec<Checkpoint> = request
+        .expect_checkpoint
+        .map(load_kept)
+        .transpose()?
+        .into_iter()
+        .collect();
+    if let Some(folder) = request.kept_checkpoints {
+        kept.extend(load_kept_dir(folder, dir)?);
+    }
+    if request.max_checkpoint_age.is_some() && kept.is_empty() {
+        return Err(VerifyError::Kept(
+            "--max-checkpoint-age needs --kept-checkpoints or --expect-checkpoint".into(),
+        ));
+    }
 
     // The manifest first (spec section 9, steps 2 and 3): its shape, hash
     // and signature. Only a manifest that is itself intact says what the
@@ -475,7 +599,8 @@ pub fn verify_dir(request: &VerifyRequest<'_>) -> Result<BundleReport, VerifyErr
         validity: &validity,
         dev_keys,
         now: request.now,
-        kept: kept.as_ref(),
+        kept: &kept,
+        max_kept_age: request.max_checkpoint_age,
     };
     let records = JsonLines::open(&dir.join(RECORDS_FILE), undefined_record_member)?;
     let outcomes = JsonLines::open(&dir.join(OUTCOMES_FILE), undefined_outcome_member)?;
@@ -568,9 +693,16 @@ impl Verdict {
             ),
             None => format!("  checkpoints: {}", report.checkpoints),
         });
-        line(match report.kept_checkpoint {
-            Some(seq) => format!("  kept checkpoint: matches at record {seq}"),
-            None => "  kept checkpoint: none supplied".into(),
+        line(match (report.kept_checkpoint, report.kept_age_seconds) {
+            (Some(seq), Some(age)) if report.kept_checkpoints > 1 => format!(
+                "  kept checkpoints: {}, the newest matches record {seq} ({age} s old)",
+                report.kept_checkpoints
+            ),
+            (Some(seq), Some(age)) => {
+                format!("  kept checkpoint: matches at record {seq} ({age} s old)")
+            }
+            (Some(seq), None) => format!("  kept checkpoint: matches at record {seq}"),
+            (None, _) => "  kept checkpoint: none supplied".into(),
         });
         line(match (findings.is_empty(), self.allow_warnings) {
             (true, _) => format!("RESULT: VERIFIED (exit {EXIT_VERIFIED})"),
@@ -614,6 +746,9 @@ impl Verdict {
                     "last_checkpoint": report.last_checkpoint,
                     "uncovered_records": report.uncovered_records,
                     "kept_checkpoint": report.kept_checkpoint,
+                    "kept_checkpoints": report.kept_checkpoints,
+                    "records_after_kept": report.records_after_kept,
+                    "kept_age_seconds": report.kept_age_seconds,
                     "outcome_missing": report.outcome_missing.count,
                     "outcome_unknown": report.outcome_unknown.count,
                 }),

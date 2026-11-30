@@ -73,6 +73,8 @@ fn rust_kinds_at(dir: &Path, at: chrono::DateTime<chrono::Utc>) -> Result<Vec<St
         bundle: dir,
         keys: &keys,
         expect_checkpoint: None,
+        kept_checkpoints: None,
+        max_checkpoint_age: None,
         dev: false,
         now: at,
     })
@@ -149,6 +151,8 @@ fn both_verifiers_refuse_a_recovered_outcome_that_was_changed() {
         bundle: &dir,
         keys: &vectors().join("bundle-v2.keys.json"),
         expect_checkpoint: None,
+        kept_checkpoints: None,
+        max_checkpoint_age: None,
         dev: false,
         now: exported_at() + Duration::days(1),
     })

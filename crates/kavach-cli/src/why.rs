@@ -108,6 +108,8 @@ fn from_bundle(
         bundle,
         keys,
         expect_checkpoint: None,
+        kept_checkpoints: None,
+        max_checkpoint_age: None,
         dev,
         now: Utc::now(),
     })

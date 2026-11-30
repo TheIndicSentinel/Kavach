@@ -104,6 +104,8 @@ fn peak_while_verifying(bundle: &std::path::Path, keys: &std::path::Path, record
         bundle,
         keys,
         expect_checkpoint: None,
+        kept_checkpoints: None,
+        max_checkpoint_age: None,
         dev: false,
         now: exported_at() + Duration::days(1),
     })

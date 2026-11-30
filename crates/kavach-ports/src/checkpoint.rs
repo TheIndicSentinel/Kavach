@@ -349,6 +349,26 @@ pub enum CheckpointError {
          it; checkpoint history was rewritten"
     )]
     KeptAbsent { seq: i64 },
+    #[error(
+        "kept checkpoint {seq}: the kept copies hold two different checkpoints for record {seq}; \
+         one of them is from a rewritten history"
+    )]
+    KeptFork { seq: i64 },
+    #[error(
+        "kept checkpoint {seq}: it and kept checkpoint {previous} do not link; a checkpoint \
+         between them is missing from the kept copies, or one of them is from another history"
+    )]
+    KeptGap { seq: i64, previous: i64 },
+    #[error(
+        "kept checkpoint {seq}: the newest kept checkpoint is {age_seconds} s old, more than \
+         --max-checkpoint-age allows ({max_seconds} s); newer records are not covered by a \
+         kept copy"
+    )]
+    KeptStale {
+        seq: i64,
+        age_seconds: i64,
+        max_seconds: i64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -528,6 +548,42 @@ pub fn check_kept(
         return Err(CheckpointError::KeptAbsent { seq });
     }
     Ok(())
+}
+
+/// Checks a set of checkpoints kept out of band (copied off-host one by one,
+/// read back from a folder) as one history, before any of it is compared
+/// with a chain. Returns them in `seq` order, identical copies once.
+///
+/// Each one must verify for `scope` (tenant, partition and chain). Two
+/// different checkpoints for one record are a fork, and each must link to
+/// the one before it: a gap means a checkpoint is missing from the kept
+/// copies or one of them is from another history. The oldest may follow a
+/// checkpoint that was never copied.
+pub fn check_kept_set<'a>(
+    kept: &'a [Checkpoint],
+    scope: Scope<'_>,
+    keys: &BTreeMap<String, PublicKey>,
+    dev_keys: DevKeys,
+) -> Result<Vec<&'a Checkpoint>, CheckpointError> {
+    let mut sorted: Vec<&Checkpoint> = kept.iter().collect();
+    sorted.sort_by(|a, b| (a.payload.seq, &a.hash).cmp(&(b.payload.seq, &b.hash)));
+    for checkpoint in &sorted {
+        check_one(checkpoint, scope, keys, dev_keys)?;
+    }
+    sorted.dedup_by(|later, earlier| later.hash == earlier.hash);
+    for pair in sorted.windows(2) {
+        let (previous, next) = (&pair[0].payload, &pair[1].payload);
+        if next.seq == previous.seq {
+            return Err(CheckpointError::KeptFork { seq: next.seq });
+        }
+        if next.prev_checkpoint_hash != pair[0].hash {
+            return Err(CheckpointError::KeptGap {
+                seq: next.seq,
+                previous: previous.seq,
+            });
+        }
+    }
+    Ok(sorted)
 }
 
 #[cfg(test)]

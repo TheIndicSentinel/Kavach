@@ -718,6 +718,8 @@ async fn scenario10_a_full_run_verifies_offline_from_public_keys(store: Store) {
         bundle: &bundle,
         keys: &keys,
         expect_checkpoint: Some(&kept),
+        kept_checkpoints: None,
+        max_checkpoint_age: None,
         dev: false,
         now: gw.clock.now().utc + Duration::hours(1),
     };

@@ -1535,6 +1535,8 @@ fn dev_up_exports_a_development_bundle_when_stopped() {
             bundle: &bundle,
             keys: &dir.join(".kavach/auditor/trusted-keys.json"),
             expect_checkpoint: None,
+            kept_checkpoints: None,
+            max_checkpoint_age: None,
             dev: false,
             now: chrono::Utc::now(),
         });
@@ -1878,6 +1880,8 @@ fn rust_verify(
         bundle,
         keys,
         expect_checkpoint: None,
+        kept_checkpoints: None,
+        max_checkpoint_age: None,
         dev: true,
         now,
     })

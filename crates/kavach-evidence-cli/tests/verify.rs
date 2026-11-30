@@ -481,7 +481,7 @@ fn a_segment_start_is_never_trusted_on_its_own() {
         Err(CheckpointError::Mismatch { seq: 2 }.into())
     );
     // A kept checkpoint older than the segment cannot be compared with it.
-    let first = checkpoint_at(&records, 1, &[]);
+    let first = checkpoint_at(&records, 1, None);
     assert_eq!(
         segment(&checkpoints, std::slice::from_ref(&first)).verify(),
         Err(CheckpointError::KeptBeforeSegment {

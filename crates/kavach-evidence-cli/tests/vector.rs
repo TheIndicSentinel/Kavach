@@ -353,6 +353,8 @@ fn the_format_2_bundle_verifies_with_its_revocation() {
             bundle: &bundle,
             keys: &vectors().join("bundle-v2.keys.json"),
             expect_checkpoint: None,
+            kept_checkpoints: None,
+            max_checkpoint_age: None,
             dev: false,
             now: exported_at(),
         })
@@ -394,6 +396,8 @@ fn an_unknown_kind_or_a_revocation_in_format_1_is_refused() {
             bundle: dir,
             keys: &keys,
             expect_checkpoint: None,
+            kept_checkpoints: None,
+            max_checkpoint_age: None,
             dev: false,
             now: exported_at(),
         })
@@ -487,6 +491,8 @@ fn a_repeated_member_name_is_refused() {
             bundle: &out,
             keys: &vectors().join("bundle-v2.keys.json"),
             expect_checkpoint: None,
+            kept_checkpoints: None,
+            max_checkpoint_age: None,
             dev: false,
             now: exported_at(),
         })
@@ -514,6 +520,8 @@ fn a_revocation_with_a_tagged_event_digest_verifies() {
             bundle: &bundle,
             keys: &vectors().join("bundle-v2.keys.json"),
             expect_checkpoint: None,
+            kept_checkpoints: None,
+            max_checkpoint_age: None,
             dev: false,
             now: exported_at(),
         })
@@ -555,6 +563,8 @@ fn the_format_3_bundle_verifies_with_its_agent_state_records() {
             bundle: &bundle,
             keys: &vectors().join("bundle-v2.keys.json"),
             expect_checkpoint: None,
+            kept_checkpoints: None,
+            max_checkpoint_age: None,
             dev: false,
             now: exported_at(),
         })
@@ -604,6 +614,8 @@ fn a_version_2_bundle_refuses_an_agent_state_record() {
             bundle: &out,
             keys: &vectors().join("bundle-v2.keys.json"),
             expect_checkpoint: None,
+            kept_checkpoints: None,
+            max_checkpoint_age: None,
             dev: false,
             now: exported_at(),
         })
@@ -622,6 +634,8 @@ fn verify_dir(dir: &Path) -> Result<kavach_ports::bundle_verify::BundleReport, S
         bundle: dir,
         keys: &vectors().join("bundle-v2.keys.json"),
         expect_checkpoint: None,
+        kept_checkpoints: None,
+        max_checkpoint_age: None,
         dev: false,
         now: exported_at(),
     })
