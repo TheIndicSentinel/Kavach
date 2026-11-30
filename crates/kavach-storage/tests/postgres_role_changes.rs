@@ -38,7 +38,7 @@ fn person(sub: &str) -> BindingSubject {
 
 fn audit(action: &str, id: &str) -> AuditInsert {
     AuditInsert {
-        tenant_id: "default".into(),
+        tenant_id: TENANT.into(),
         acting_as_superadmin: false,
         action: action.into(),
         resource_type: "change_request".into(),
@@ -49,13 +49,15 @@ fn audit(action: &str, id: &str) -> AuditInsert {
     }
 }
 
-/// A pending request of `kind`, stored.
+/// A pending request of `kind`, stored under the tenant its effects name, as
+/// the API files them (a binding may cite only its own tenant's change
+/// requests: migration 052).
 async fn pending(store: &PostgresChangeStore, kind: ChangeKind) -> ChangeRequest {
     let now = Utc::now();
     let id = format!("cr_{}", uuid::Uuid::new_v4().simple());
     let request = ChangeRequest {
         id: id.clone(),
-        tenant_id: "default".into(),
+        tenant_id: TENANT.into(),
         kind,
         params: json!({}),
         binding: json!({}),
