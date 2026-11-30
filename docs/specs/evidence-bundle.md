@@ -307,7 +307,7 @@ The `seq` and time used are: for a record, its `seq` and its `ts` (`recorded_at`
 
 ## 9. Verification
 
-A verifier is given the bundle directory, the trusted keys, optionally a kept checkpoint, whether it is verifying a development stack, and a reference time `now` for §9.6 (default: the verifier's clock, never the bundle's `exported_at`).
+A verifier is given the bundle directory, the trusted keys, optionally one or more kept checkpoints and a maximum age for the newest of them, whether it is verifying a development stack, and a reference time `now` for §9.6 (default: the verifier's clock, never the bundle's `exported_at`).
 
 1. **Layout.** The directory holds exactly the files of §3 for the manifest's `version` (four in versions 1 to 3, five in versions 4 and 5), as regular files. The keys file is not inside it.
 2. **Manifest.** Parse it. Refuse an unknown `format` or `version`, a member that breaks §7, or a count that does not match the segment.
@@ -347,10 +347,17 @@ A verifier is given the bundle directory, the trusted keys, optionally a kept ch
    - `seq` within the segment: `head_hash` MUST equal that record's `hash`. A different hash means the chain was rewritten.
    - `seq` greater than `last_seq`: the records were removed. The bundle fails.
    - A checkpoint whose `ts` is before the previous checkpoint's is reported `clock_stepped_back`, not failed.
-8. **The segment's start is never trusted on its own.** When `after_seq` is not `0`, a checkpoint with `seq = after_seq` and `head_hash = after_hash` MUST be among the bundle's checkpoints or be the kept checkpoint. Otherwise the bundle fails.
-9. **A kept checkpoint**, if given, is one checkpoint object kept by the operator outside the deployment. It MUST verify as §7 does (its tenant, partition and chain match). If its `seq` is within the segment its `head_hash` MUST equal that record's `hash`. If the segment ends before its `seq`, the bundle fails (records were removed). If its `seq` is at most `last_seq` and above `after_seq`, and the bundle has checkpoints covering that `seq`, it MUST be among them.
+8. **The segment's start is never trusted on its own.** When `after_seq` is not `0`, a checkpoint with `seq = after_seq` and `head_hash = after_hash` MUST be among the bundle's checkpoints or be a kept checkpoint. Otherwise the bundle fails.
+9. **Kept checkpoints**, if given, are checkpoint objects kept by the operator outside the deployment: one file, or a folder of them (one per `.json` file, as `scripts/fetch-kept-checkpoints.sh` leaves it), or both. The folder is untrusted input: an entry that is not a regular file (a symbolic link included), a name not ending in `.json`, a file over 64 KiB or of more than one line, a repeated or undefined member, an empty folder or one inside the bundle is refused (class `input`), not skipped.
+   1. Each MUST verify as §7 does (its tenant, partition and chain match; hash, signature, development rules).
+   2. Together they MUST form **one history**: identical copies count once; two different checkpoints with one `seq` fail (a fork); sorted by `seq`, each one's `prev_checkpoint_hash` MUST equal the `hash` of the one before (a gap fails). The oldest may follow a checkpoint that was not kept.
+   3. If a maximum age is given, the newest kept checkpoint's `ts` MUST be no further before `now` than that age.
+   4. The newest kept `seq` MUST NOT be below `after_seq`: the segment could not be compared with it.
+   5. For each kept checkpoint with `seq` at least `after_seq`: if the segment ends before its `seq`, the bundle fails (records were removed); at `after_seq` its `head_hash` MUST equal `segment.after_hash`; within the segment its `head_hash` MUST equal that record's `hash`, and if the bundle has checkpoints covering that `seq`, it MUST be among them.
+
+   A difference here is class `checkpoint` (§10.3).
 10. **Coverage.** Let `covered` be the largest `seq` of a verified checkpoint within the segment, or `after_seq` if none. If `last_seq − covered` is greater than zero, report `uncovered_records` with that count.
-11. If no kept checkpoint was given, report `no_kept_checkpoint`.
+11. If no kept checkpoint was given, report `no_kept_checkpoint`. Otherwise, if `last_seq` is greater than the newest kept `seq`, report `after_kept_checkpoint` with that count: a chain cut short or rewritten after the newest kept checkpoint by someone holding the keys would not be noticed. The claim covers records up to the newest kept checkpoint, no further.
 
 ### 9.1 Results
 
@@ -359,7 +366,7 @@ The findings `outcome_missing`, `outcome_unknown` and `outcome_conflicted` are a
 | Result | Meaning |
 |---|---|
 | **fail** | Any refusal above. The bundle does not verify |
-| **verified, with warnings** | It verifies, but something is not protected: the reports `unsigned`, `no_kept_checkpoint`, `uncovered_records`, `outcome_missing`, `outcome_unknown`, `outcome_conflicted` (versions 4 and 5), `clock_stepped_back` |
+| **verified, with warnings** | It verifies, but something is not protected: the reports `unsigned`, `no_kept_checkpoint`, `after_kept_checkpoint`, `uncovered_records`, `outcome_missing`, `outcome_unknown`, `outcome_conflicted` (versions 4 and 5), `clock_stepped_back` |
 | **verified** | It verifies and none of those apply |
 
 A script that tests only for success MUST treat *verified, with warnings* as not verified, unless it names the warning it accepts.
@@ -404,7 +411,7 @@ Two verifiers that both refuse a bundle can still disagree about *why*, and then
 
 | Class | Meaning |
 |---|---|
-| `input` | The operator's inputs are unusable: the trusted keys file (or one inside the bundle), the kept checkpoint, an unreadable file |
+| `input` | The operator's inputs are unusable: the trusted keys file (or one inside the bundle), the kept checkpoint file or folder (§9 step 9), a maximum age with nothing to measure, an unreadable file |
 | `layout` | The directory is not laid out as §3 for the manifest's version (a file missing, extra, or not a regular file; a resolutions file in a version 1 to 3 bundle; a manifest that is not JSON) |
 | `manifest` | The manifest breaks §7 or its hash or signature does not verify (steps 2 and 3) |
 | `digest` | A file's SHA-256 or line count does not match the manifest (step 4) |
@@ -412,8 +419,8 @@ Two verifiers that both refuse a bundle can still disagree about *why*, and then
 | `chain` | A record breaks step 5: sequence, link, hash, signature, head, tenant or partition, development key or clock |
 | `outcome` | An outcome breaks step 6 |
 | `resolution` | A resolution breaks step 6a |
-| `checkpoint` | A checkpoint breaks §6 or step 7 |
-| `segment` | The segment is not vouched for, or differs from the kept checkpoint |
+| `checkpoint` | A checkpoint breaks §6 or step 7, or the kept checkpoints break step 9 (not one history, too old, or different from the chain) |
+| `segment` | The segment is not vouched for (step 8) |
 | `key_validity` | A trusted key signed beyond the limits the operator set for it (§8.2) |
 
 The classes follow the order of §9: a verifier reports the class of the **first** step that fails, so a bundle damaged in several ways is classed by the earliest one. In particular the manifest (steps 2 and 3) is checked before the file digests (step 4), so an edited manifest is `manifest`, not `digest`. The agreement test (`crates/kavach-cli/tests/cli.rs`) requires both verifiers to report the expected class for each damaged copy.

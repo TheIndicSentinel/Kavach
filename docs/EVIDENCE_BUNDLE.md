@@ -230,11 +230,16 @@ The verifier fails closed: a script that only tests for a non-zero status treats
 | Kind | Meaning |
 |---|---|
 | `unsigned` | The manifest is unsigned: a removed outcome would not be noticed |
-| `no_kept_checkpoint` | No `--expect-checkpoint`: a chain cut short or rewritten by someone holding the keys would not be noticed |
+| `no_kept_checkpoint` | No `--expect-checkpoint` or `--kept-checkpoints`: a chain cut short or rewritten by someone holding the keys would not be noticed |
+| `after_kept_checkpoint` | Records newer than the newest kept checkpoint: a cut or rewrite of those records by someone holding the keys would not be noticed. The claim covers records up to the newest kept checkpoint, no further |
 | `uncovered_records` | Records newer than the last checkpoint (or no checkpoint at all) |
 | `outcome_missing` | Allows whose credential has expired with no recorded outcome |
 | `outcome_unknown` | Outcomes recorded as `unknown` (sent, result not known) |
 | `clock_stepped_back` | A checkpoint dated before the one preceding it |
+
+**A folder of kept checkpoints.** `--kept-checkpoints <dir>` takes a folder with one checkpoint per `.json` file, as `scripts/fetch-kept-checkpoints.sh` leaves it after copying every version out of the off-host bucket. The checkpoints must form one history: identical copies count once, two different ones for the same record are a fork, and a missing link between two of them is a gap; each fails verification. The folder is treated as untrusted input: anything that is not a regular `.json` file of one checkpoint (a symbolic link, another file, a file over 64 KiB, more than one line, an undefined member) is refused, not skipped, and so is a folder inside the bundle. `--expect-checkpoint` and `--kept-checkpoints` can be given together; they are checked as one set.
+
+`--max-checkpoint-age <age>` (a whole number and `s`, `m`, `h` or `d`, at most `3650d`) fails verification when the newest kept checkpoint is older than that at `--at`: an upload that stopped is noticed instead of silently narrowing the claim.
 
 Other options: `--json` (the same report for programs), `--at <time>` (the reference time for "expired"; the default is now, never the bundle's own `exported_at`), `--dev` (accept `dev-` keys: a development stack).
 
@@ -255,7 +260,7 @@ kavach-evidence verify-bundle ./bundle-next --keys ~/kavach-trusted-keys.json \
 ```
 
 - `--allow-warnings` accepts every kind of warning, so do not leave it in a scheduled job. A script that must accept exactly one kind can read `--json` and compare `not_protected[].kind` with what it expects.
-- Keep appending the newest checkpoint on a schedule (step 1). A verification is only as recent as the last line of that file: records newer than it are reported as uncovered or are simply not compared.
+- Keep appending the newest checkpoint on a schedule (step 1). A verification is only as recent as the last line of that file: records newer than it are reported as `after_kept_checkpoint` (exit `2`).
 - A bundle older than the kept checkpoint fails with "records after it were removed". That is correct for a chain, and expected for an old bundle: verify old bundles with the checkpoint that was newest when they were exported.
 
 **The steps.**

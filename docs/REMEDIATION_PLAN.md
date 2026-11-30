@@ -409,7 +409,7 @@ P1.7 is out (D11). Band 1 items can run in parallel; P1.8 lands last in the band
 - **How:**
   1. Ship the job instead of describing it: a `checkpoint-export` service in `deploy/docker-compose*.yml` that runs `kavach-evidence checkpoints --latest` as the read-only `kavach_auditor` role on an interval and writes each checkpoint to an S3-compatible bucket with **object lock** (compliance mode, retention set by the operator). Use MinIO locally and in CI; any S3 object-lock store in a deployment. Prefer the MinIO client (`mc`) in the sidecar to a new Rust S3 dependency; a Rust client needs the owner's yes (§1.2).
   2. The job writes the time of its last successful copy where Prometheus can read it, and an alert fires when it's older than the SLO E-4 bound. This closes the "Not built" row in `docs/SLO.md`.
-  3. `kavach-evidence verify-bundle` gains `--expect-checkpoint-from <s3 url>`: fetch the newest kept checkpoint and verify against it. Optional; the file form stays.
+  3. *(Amended 2026-11-30, owner: no Rust S3 client.)* `kavach-evidence verify-bundle` gains `--kept-checkpoints <dir>`, and `scripts/fetch-kept-checkpoints.sh` (the AWS CLI, every object version) fills that folder from the bucket, one `.json` file per object. The verifier treats everything in the folder as untrusted input: only regular `.json` files of one checkpoint each, at most 64 KiB, never a folder inside the bundle; anything else is refused, not skipped. The file form (`--expect-checkpoint`) stays, and the two merge into one set. Python parity in `conformance/kavach_verify.py`.
 - **Tests (CI, MinIO):** write records → checkpoint copied → as the DB owner, delete the last N records → export and verify against the bucket → **fails with a truncation error**. Overwriting or deleting an object in the bucket is refused. A stalled job trips the alert (`promtool test rules`).
 - **Amended 2026-11-27: what a kept checkpoint must pin down.** A checkpoint already carries its chain, `seq`, head hash, `prev_checkpoint_hash` and key (`docs/specs/evidence-bundle.md` §6), and JCS makes it unambiguous. The export adds:
   - **Identity:** object key `<tenant>/<partition>/<seq>-<hash>.json`. Never overwrite; the bucket keeps every checkpoint, not only the newest.
@@ -421,7 +421,8 @@ P1.7 is out (D11). Band 1 items can run in parallel; P1.8 lands last in the band
 - **Extra tests:** a kept checkpoint from another tenant → refused; two kept checkpoints that don't link → failure; a stale newest checkpoint with `--max-checkpoint-age` → failure.
 - **Acceptance:** the truncation test passes on CI; INSTALL.md replaces the cron line with the service; the SECURITY_PROPERTIES completeness row names the job and stays **Conditional** (it holds only when the bucket is outside the operator's control).
 - **Note:** this also supplies the "off-host checkpoint copy" the restore drill hold needs (§1.8). It is not the `EvidenceAnchor` port (ADR-005 §5), which stays later.
-- **Effort:** S–M. **Review:** SECOND_REVIEW (evidence).
+- **Delivery (owner, 2026-11-30):** two PRs, both before P1.8: (1) the verifier's folder form and its Python parity; (2) the export and upload services, the E-4 alert and the CI job. Test store `pgsty/silo` and uploader `amazon/aws-cli`, both pinned by digest, standard S3 calls only; silo is test and dev only (AGPL) and never in the image. `promtool` from `prom/prometheus`, CI only, by digest. Agent chain only: D12 (a) leaves credit off by default, so the credit chain's kept-checkpoint verification is out of scope.
+- **Effort:** M. **Review:** SECOND_REVIEW (evidence).
 
 ### P1.12 Reference demo: the attack walkthrough (day-30 deliverable)
 - **Why:** discovery needs something to show, and one reproducible run is more convincing than a feature list. Most parts exist: `scripts/demo.sh`, `kavach-mock-provider`, `kavach-sim`, `kavach-attacks`.
@@ -638,7 +639,7 @@ Status values: `todo`, `blocked (Dn)`, `in progress`, `PR #`, `done (commit)`. T
 | P1.8 | Docs match code, freshness CI | DATA-08 (claims), MAINT-03 | 1 | L14, 4 (docs drift) | S | todo (D7 approved) |
 | P1.9 | CI hygiene, a11y required | OPS-SCHED, UX-01, L-14 | 1 | UI-4 | S | todo |
 | P1.10 | Compose hardening | L-13 | 1 | new | S | todo (band 3) |
-| P1.11 | Scheduled off-host checkpoint export | ADR-005 §13 gap, SLO E-4 | 1 | new | S–M | todo (band 1) |
+| P1.11 | Scheduled off-host checkpoint export | ADR-005 §13 gap, SLO E-4 | 1 | new | M | in progress (band 1): PR 1 verifier folder form; PR 2 services, alert, CI job |
 | P1.12 | Reference attack demo, conformance command | discovery support | 1 | new | S–M | todo (band 2) |
 | P1.13 | Feature-gate out-of-scope components | scope (D12) | 1 | new | S–M each | todo (band 3; D12 approved; after P0.7) |
 | P2.1 | Async evaluate path | PERF-01 | 2 | 1.5 (lock poisoning) | M | todo; held under D11 (a) |
