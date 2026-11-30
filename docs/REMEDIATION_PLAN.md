@@ -442,6 +442,16 @@ P1.7 is out (D11). Band 1 items can run in parallel; P1.8 lands last in the band
 - **Amended 2026-11-27: one conformance command over what already exists, not a new framework.** Add `scripts/conformance.sh` and a one-page `docs/CONFORMANCE.md` index that run and list the existing pieces: the cvc5 properties (`kavach-cedar-analysis`), `kavach-attacks`, the `kavach-sim` oracle, the golden vectors (`crates/kavach-credential/tests/vectors/`), the Python verifier (`conformance/`), the JS cross-check (`scripts/jose-crosscheck/`) and the port conformance suites (`kavach-ports-testkit`). The demo's steps reuse the same cases. Add the vectors these don't have yet, checked by Rust, Python and JS alike: JCS member order for non-ASCII and non-BMP keys (RFC 8785 sorts by UTF-16 code units), a string with escapes, a number at ±(2^53−1) and one past it, a duplicate member, an unsupported version, a wrong audience, and a token signed by a retired key. JCS number limits (`kavach-ports/src/jcs.rs:7-10, 88`) and duplicate members (conformance README) are already tested.
 - **Why it matters beyond Kavach:** a third party can run the command against its own verifier or resource server. That is the start of the conformance-tooling moat, and it costs little because the parts exist.
 - **Effort:** S–M.
+- **Done 2026-12-01.** PR B (#295): `scripts/conformance.sh`, `docs/CONFORMANCE.md` and the edge-case vectors. PR A: `scripts/attack-demo.sh`, run by ci.yml on every code PR (after the demo users sign in) and weekly by acceptance-gate.yml. Each step:
+  - **Step 1** asserts one of two outcomes, chosen by the IST clock: delivered between 08:00 and 19:00, refused for the contact window outside those hours.
+  - **Step 2** uses the catalogue's AUTHZ-01 probe, a non-holder's over-ceiling plan, and expects BLOCK `no_matching_permit`. A non-holder's reminder outside the window would be refused by the window rule first.
+  - **Step 3** approves in the console, as `demo-approver`, after step-up. demo.sh generates a fresh review-snapshot key and grants the approver role maker-checker on each run.
+  - **Step 4** follows the owner's ruling: no second send, and 409 for a changed call.
+  - **Step 5** prints "not yet built" (MVP.2).
+  - **Step 7** uses `kavach-dev sor-event --tenant` (dev-only).
+  - **Step 8** checks the provider's own refusal. Its network half is covered by the CI job "Network isolation (compose)", and the script names that job.
+  - **Step 9** reports two findings, P1.14 and P1.15.
+- **Open risk (owner):** the weekly cron (Sundays 03:00 IST) always falls outside the contact window, so the weekly run never asserts a delivery; PR runs do when they land in the window. Options: a second cron time inside the window, or a development clock on `kavach-api` (a product change, its own item).
 
 ### P1.13 Gate out-of-scope components behind cargo features (D12 approved)
 - **How:** per D12 (a). One PR per component (credit governance, task taint, model route). Each gets a `feature = "<name>"` default-off in `kavach-api`; routes, CLI flags and background tasks register only when it's on; OpenAPI marks the routes as feature-gated. CI adds an `--all-features` build and test job; the default job builds without them.
@@ -450,6 +460,23 @@ P1.7 is out (D11). Band 1 items can run in parallel; P1.8 lands last in the band
 - **Follow-up from S7 (#280, `a37c874`):** the compose `checkpoint-key-init` service and the credit-only checkpoint-key requirement apply only when the credit feature is on. With it off, the default compose doesn't start that service and the API doesn't ask for the key.
 - **Amended 2026-11-27: show the reduction, don't assume it.** The PR records, for the default build before and after: routes (from OpenAPI and the router), CLI flags and env vars, background tasks started, `cargo tree -e normal` crate count, binary size. If a component removes no dependency and no task, say so. **What gating doesn't remove:** the tables and migrations stay (released history), so the DB schema and the runtime role's grants don't shrink; the external review scope shrinks only for code that isn't compiled.
 - **Effort:** S–M per component. **Band:** 3.
+
+### P1.14 Specify `review_action_hash` in the evidence bundle spec (finding from P1.12, proposed)
+- **Finding:** since `04d9be0` (2026-11-17), every HUMAN_REVIEW `agent_decision` record carries `review_action_hash`, the exact-action digest an approval binds to. The Rust record format and the Rust verifier accept it (`kavach-ports/src/bundle.rs`, `AGENT_DECISION_MEMBERS`). `docs/specs/evidence-bundle.md` doesn't define it, so the Python verifier, written from the spec alone, correctly refuses any export that holds such a record: "members its kind does not define: ['review_action_hash']". The Rust–Python agreement test and the vectors hold no HUMAN_REVIEW record, so CI didn't see it. `scripts/attack-demo.sh` step 9 prints the refusal as this finding and counts it as no pass.
+- **How (needs an owner decision: evidence format):** define the member in the spec (what it is, when present, that it's covered by the record hash). Then update the Python verifier from the spec, and add a HUMAN_REVIEW record to the agreement test and to a vector. Neither verifier changes before the spec does.
+- **Effort:** S.
+
+### P1.15 Approved proposals count as unprotected in a bundle (finding from P1.12, proposed)
+- **Finding:** an approved `propose_plan` (a released HUMAN_REVIEW) records a single-use `credential_id`, but a proposal sends nothing, so no outcome follows.
+  - The verifier first reports "allowed action(s) have no recorded outcome".
+  - Later an outcome `unknown`, reason `outcome_not_recorded`, is written. The verifier then reports it as "sent, result not known", which is untrue for a proposal.
+  - Either way, a bundle holding an approved proposal never verifies clean (exit 2).
+- `scripts/attack-demo.sh` step 9 accepts these warnings only when every id they name is the credential of an approved `propose_plan`. Any other warning fails the step.
+- **How (needs an owner decision: evidence semantics):** pick one of two fixes:
+  - a released proposal-trust action gets no `credential_id`;
+  - the record states that no outcome is expected, and the verifier stops warning about it.
+  Either way, the spec, both verifiers and a vector follow.
+- **Effort:** S–M.
 
 **P1 exit:** all P1 acceptance checks pass on CI; SECURITY_PROPERTIES re-verified row by row (CI log links); PARTNER_PILOT phase 1 (shadow) prerequisites met.
 
@@ -640,8 +667,10 @@ Status values: `todo`, `blocked (Dn)`, `in progress`, `PR #`, `done (commit)`. T
 | P1.9 | CI hygiene, a11y required | OPS-SCHED, UX-01, L-14 | 1 | UI-4 | S | todo |
 | P1.10 | Compose hardening | L-13 | 1 | new | S | todo (band 3) |
 | P1.11 | Scheduled off-host checkpoint export | ADR-005 §13 gap, SLO E-4 | 1 | new | M | done (band 1): #291 verifier folder form; PR 2 jobs, fetch of every version, alerts, CI test (write-only credential, lock, fork, truncation) |
-| P1.12 | Reference attack demo, conformance command | discovery support | 1 | new | S–M | todo (band 2) |
+| P1.12 | Reference attack demo, conformance command | discovery support | 1 | new | S–M | done (band 2): #295 conformance command and edge vectors; PR A `scripts/attack-demo.sh` in CI per code PR and weekly; findings P1.14, P1.15 |
 | P1.13 | Feature-gate out-of-scope components | scope (D12) | 1 | new | S–M each | todo (band 3; D12 approved; after P0.7) |
+| P1.14 | Specify `review_action_hash` (spec gap; Python verifier refuses HUMAN_REVIEW records) | P1.12 finding | 1 | new | S | proposed: owner decision (evidence format) |
+| P1.15 | Approved proposals count as unprotected in a bundle | P1.12 finding | 1 | new | S–M | proposed: owner decision (evidence semantics) |
 | P2.1 | Async evaluate path | PERF-01 | 2 | 1.5 (lock poisoning) | M | todo; held under D11 (a) |
 | P2.2 | Benchmarks | PERF-01/02 | 2 | 2 (perf run) | M | partly on hold; held under D11 (a) |
 | P2.3 | SLOs, alerts, readiness | OBS-01/02 | 2 | 2 (SLOs) | M | todo; held under D11 (a) |
@@ -669,3 +698,4 @@ Status values: `todo`, `blocked (Dn)`, `in progress`, `PR #`, `done (commit)`. T
 - 2026-11-30: P1.11 as built (owner decisions on #291): two jobs (export as `kavach_auditor`, create-only upload with a write-only credential), every object version fetched, `pgsty/silo` and `amazon/aws-cli` for CI, effort M; P1.11 done.
 - 2026-11-30 (later): P1.8 done, the last item of band 1. The trust-model mapping is stated once (a property holds in the vendor-managed model unless its row says otherwise; only the off-host checkpoint row needs the customer-verifiable model), not as a new column on every row. Band 2 starts with P1.12.
 - 2026-11-30 (band 1 accepted, owner): the trust model stays stated once until the first customer-enforced property exists (MVP.1/MVP.2), then becomes a column on every row. The fuzz crate is checked (format and build) in PR CI, and each scheduled workflow opens or updates an issue when it fails; every band report now lists the latest scheduled runs and their results. P1.12 starts with a brief.
+- 2026-12-01: P1.12 done (owner rulings on the brief: replay is "no second send" plus 409, never "refused"; no faked step; steps 3 and 8 checked first; weekly run in acceptance-gate.yml; step 8's network half covered by "Network isolation (compose)"; per-run review-snapshot key and approver binding in `.demo/`; `--tenant` dev-only with a test). New P1.14 and P1.15 from step 9, both **proposed**, awaiting owner decisions. The weekly cron's contact-window gap is recorded under P1.12 as an open risk.
