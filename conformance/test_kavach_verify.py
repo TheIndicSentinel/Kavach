@@ -681,5 +681,76 @@ class KeptFolder(unittest.TestCase):
         self.assertEqual(json.loads(out.getvalue())["class"], "checkpoint")
 
 
+class EdgeVectors(unittest.TestCase):
+    """REMEDIATION_PLAN P1.12: the edge-case vectors, each with its expected
+    result (accept, or reject with a reason). Rust and Node check the same
+    files; see docs/CONFORMANCE.md. Reasons are read from this verifier's
+    own rule names and messages, unchanged."""
+
+    @staticmethod
+    def reason(error):
+        if error.rule in ("duplicate", "number"):
+            return error.rule
+        if "not valid Unicode" in str(error):
+            return "string"
+        if "unknown mandate version" in str(error):
+            return "version"
+        if "another audience" in str(error):
+            return "audience"
+        return f"other: {error}"
+
+    @staticmethod
+    def read(path):
+        with open(path, encoding="utf-8") as handle:
+            return kv.loads(handle.read())
+
+    def check(self, case, run):
+        try:
+            got = ("accept", run())
+        except kv.Refused as error:
+            got = ("reject", self.reason(error))
+        if case["expect"] == "accept":
+            self.assertEqual(got[0], "accept", case["name"])
+            return got[1]
+        self.assertEqual(got, ("reject", case["reason"]), case["name"])
+        return None
+
+    def test_jcs_edges(self):
+        doc = self.read(os.path.join(PORTS, "jcs-edge-v1.json"))
+        self.assertGreaterEqual(len(doc["cases"]), 12)
+        for case in doc["cases"]:
+            with self.subTest(case["name"]):
+                got = self.check(case, lambda: kv.jcs(kv.loads(case["input"])).decode("utf-8"))
+                if case["expect"] == "accept":
+                    self.assertEqual(got, case["canonical"])
+
+    def test_mandate_token_edges(self):
+        path = os.path.join(os.path.dirname(MANDATE), "token-edge-v1.json")
+        doc = self.read(path)
+        keys = {doc["mandate_key"]["kid"]: kv.b64url_decode(doc["mandate_key"]["x"], "x")}
+        self.assertEqual(len(doc["cases"]), 7)
+
+        def verify(token):
+            _, payload = kv.verify_jws(token, kv.TYP_MANDATE, keys)
+            kv.check_mandate(payload)
+            return payload
+
+        for case in doc["cases"]:
+            with self.subTest(case["name"]):
+                self.check(case, lambda: verify(case["token"]))
+
+    def test_credential_audience_edges(self):
+        doc = self.read(os.path.join(os.path.dirname(CRED), "audience-v1.json"))
+        vector = self.read(os.path.join(os.path.dirname(CRED), doc["credential_vector"]))
+        signing = vector["credential_signing_jwk"]
+        keys = {signing["kid"]: kv.b64url_decode(signing["x"], "x")}
+        self.assertEqual(len(doc["cases"]), 6)
+        for case in doc["cases"]:
+            with self.subTest(case["name"]):
+                self.check(case, lambda: kv.open_credential(
+                    vector["token"], kv.b64url_decode(vector["provider_jwk"]["d"], "d"),
+                    vector["provider_jwk"]["kid"], keys, case["audience"], vector["verify_at"]))
+
+
 if __name__ == "__main__":
     unittest.main()
