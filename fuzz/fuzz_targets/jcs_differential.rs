@@ -106,13 +106,21 @@ fuzz_target!(|data: &[u8]| {
                 "the implementations disagree"
             );
             let again: Value = serde_json::from_slice(&bytes).expect("JCS output parses");
-            assert_eq!(kavach_ports::jcs::to_vec(&again).unwrap(), bytes, "not idempotent");
+            assert_eq!(
+                kavach_ports::jcs::to_vec(&again).unwrap(),
+                bytes,
+                "not idempotent"
+            );
         }
         (Err(_), None) => {}
         (actual, expected) => panic!(
             "only one refused: kavach {:?}, reference {}",
             actual.map(String::from_utf8),
-            if expected.is_some() { "accepted" } else { "refused" }
+            if expected.is_some() {
+                "accepted"
+            } else {
+                "refused"
+            }
         ),
     }
 });

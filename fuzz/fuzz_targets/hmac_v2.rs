@@ -37,7 +37,10 @@ fuzz_target!(|data: &[u8]| {
     else {
         return;
     };
-    let expected = sign(SECRET, &string_to_sign(timestamp, nonce, method, path, body));
+    let expected = sign(
+        SECRET,
+        &string_to_sign(timestamp, nonce, method, path, body),
+    );
     let signature: &[u8] = if mode.first() == Some(&1) {
         expected.as_bytes()
     } else {
@@ -73,12 +76,21 @@ fuzz_target!(|data: &[u8]| {
     if check().is_err() {
         return;
     }
-    assert_eq!(signature, expected.as_bytes(), "accepted without the right MAC");
+    assert_eq!(
+        signature,
+        expected.as_bytes(),
+        "accepted without the right MAC"
+    );
     let ts: i64 = timestamp.parse().expect("accepted timestamp parses");
-    assert!(NOW.abs_diff(ts) <= MAX_SKEW_SECONDS.unsigned_abs(), "stale timestamp accepted");
+    assert!(
+        NOW.abs_diff(ts) <= MAX_SKEW_SECONDS.unsigned_abs(),
+        "stale timestamp accepted"
+    );
     assert!(
         (16..=128).contains(&nonce.len())
-            && nonce.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+            && nonce
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
         "malformed nonce accepted"
     );
     assert!(check().is_err(), "a nonce was accepted twice");

@@ -66,6 +66,9 @@ fuzz_target!(|data: &[u8]| {
     assert!(!verified.principal.is_empty() && verified.principal.len() <= 256);
     if let Some(header) = header {
         let header: Value = serde_json::from_slice(header).expect("accepted header is JSON");
-        assert_eq!(header["alg"], "EdDSA", "accepted a token not signed with EdDSA");
+        assert_eq!(
+            header["alg"], "EdDSA",
+            "accepted a token not signed with EdDSA"
+        );
     }
 });

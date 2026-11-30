@@ -32,7 +32,8 @@ const ORIGINAL: [&[u8]; 4] = [
     include_bytes!("../../crates/kavach-evidence-cli/tests/vectors/bundle-v1/outcomes.jsonl"),
     include_bytes!("../../crates/kavach-evidence-cli/tests/vectors/bundle-v1/checkpoints.jsonl"),
 ];
-const KEYS: &[u8] = include_bytes!("../../crates/kavach-evidence-cli/tests/vectors/bundle-v1.keys.json");
+const KEYS: &[u8] =
+    include_bytes!("../../crates/kavach-evidence-cli/tests/vectors/bundle-v1.keys.json");
 
 /// The vector's export time plus one hour (`exported_at` in its tests).
 fn now() -> DateTime<Utc> {
@@ -96,7 +97,10 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     for (i, name) in FILES.iter().enumerate().skip(1) {
-        assert_eq!(files[i], ORIGINAL[i], "{name} changed and still verified as signed");
+        assert_eq!(
+            files[i], ORIGINAL[i],
+            "{name} changed and still verified as signed"
+        );
     }
     let (Some(ours), Some(original)) = (manifest(&files[0]), manifest(ORIGINAL[0])) else {
         panic!("a signed manifest that verified does not parse");
