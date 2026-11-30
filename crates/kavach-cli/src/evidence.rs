@@ -276,6 +276,8 @@ pub fn verify(
             bundle,
             keys: &keys,
             expect_checkpoint: checkpoint,
+            kept_checkpoints: None,
+            max_checkpoint_age: None,
             dev,
             now: Utc::now(),
         }),

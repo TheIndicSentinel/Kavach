@@ -73,7 +73,7 @@ struct Case<'a> {
     records: &'a [AgentDecisionRecord],
     outcomes: &'a [OutcomeRecord],
     checkpoints: &'a [Checkpoint],
-    kept: Option<&'a Checkpoint>,
+    kept: &'a [Checkpoint],
     signed: bool,
 }
 
@@ -96,6 +96,7 @@ impl Case<'_> {
                 dev_keys: DevKeys::Refuse,
                 now: exported_at(),
                 kept: self.kept,
+                max_kept_age: None,
             },
         )
     }
@@ -123,6 +124,7 @@ fn verify_limited(
             dev_keys: DevKeys::Refuse,
             now: exported_at(),
             kept: case.kept,
+            max_kept_age: None,
         },
     )
 }
@@ -141,7 +143,7 @@ fn a_bundle_verifies_and_says_what_it_does_not_protect() {
         records: &records,
         outcomes: &outcomes,
         checkpoints: &checkpoints,
-        kept: None,
+        kept: &[],
         signed: true,
     }
     .verify()
@@ -173,7 +175,7 @@ fn a_bundle_verifies_and_says_what_it_does_not_protect() {
         records: &records,
         outcomes: &outcomes,
         checkpoints: &[],
-        kept: None,
+        kept: &[],
         signed: false,
     }
     .verify()
@@ -200,7 +202,7 @@ fn a_bundle_verifies_and_says_what_it_does_not_protect() {
         records: &records[..2],
         outcomes: &outcomes[..1],
         checkpoints: &checkpoints[..1],
-        kept: Some(&checkpoints[0]),
+        kept: std::slice::from_ref(&checkpoints[0]),
         signed: true,
     }
     .verify()
@@ -225,7 +227,8 @@ fn a_bundle_verifies_and_says_what_it_does_not_protect() {
             keys: &keys,
             dev_keys: DevKeys::Refuse,
             now: records[3].payload.ts,
-            kept: None,
+            kept: &[],
+            max_kept_age: None,
         },
     )
     .unwrap();
@@ -243,7 +246,7 @@ fn a_kept_checkpoint_catches_what_the_key_holder_could_hide() {
         records,
         outcomes,
         checkpoints,
-        kept: Some(kept),
+        kept: std::slice::from_ref(kept),
         signed: true,
     };
 
@@ -254,7 +257,7 @@ fn a_kept_checkpoint_catches_what_the_key_holder_could_hide() {
     // Cut to two records, with the checkpoint of record 3 dropped: what is
     // left is consistent on its own.
     let cut = case(&records[..2], &outcomes[..1], &checkpoints[..1]);
-    let unkept = Case { kept: None, ..cut };
+    let unkept = Case { kept: &[], ..cut };
     assert!(unkept.verify().is_ok());
     let cut = case(&records[..2], &outcomes[..1], &checkpoints[..1]);
     assert_eq!(
@@ -271,7 +274,7 @@ fn a_kept_checkpoint_catches_what_the_key_holder_could_hide() {
     let new_checkpoints = common::checkpoints(&rewritten);
     let forged = case(&rewritten, &outcomes[..1], &new_checkpoints);
     let unkept = Case {
-        kept: None,
+        kept: &[],
         ..forged
     };
     assert!(unkept.verify().is_ok());
@@ -295,10 +298,129 @@ fn a_kept_checkpoint_catches_what_the_key_holder_could_hide() {
     let mut edited = kept.clone();
     edited.payload.seq = 2;
     let bad = Case {
-        kept: Some(&edited),
+        kept: std::slice::from_ref(&edited),
         ..case(&records, &outcomes, &checkpoints)
     };
     assert_eq!(bad.verify(), Err(CheckpointError::Hash { seq: 2 }.into()));
+}
+
+/// Several kept checkpoints (the folder the uploader fills, P1.11): each
+/// one inside the segment is compared with its record, they must form one
+/// history, and the newest one bounds the claim. Records after it are not
+/// covered by a kept checkpoint, and are reported.
+#[test]
+fn kept_checkpoints_are_compared_together_and_bound_the_claim() {
+    let records = records();
+    let outcomes = outcomes(&records);
+    let checkpoints = checkpoints(&records);
+    let fourth = checkpoint_at(&records, 4, Some(&checkpoints[1]));
+    let all = [checkpoints[0].clone(), checkpoints[1].clone(), fourth];
+    let case = |records, outcomes, checkpoints, kept| Case {
+        start: SegmentStart::GENESIS,
+        records,
+        outcomes,
+        checkpoints,
+        kept,
+        signed: true,
+    };
+
+    // Every checkpoint kept: nothing is after the newest one.
+    let report = case(&records, &outcomes, &all, &all).verify().unwrap();
+    assert_eq!(report.kept_checkpoint, Some(4));
+    assert_eq!(report.kept_checkpoints, 3);
+    assert_eq!(report.records_after_kept, 0);
+    assert!(!kinds(&report).contains(&"after_kept_checkpoint"));
+    // The age of the newest one is reported against `now`.
+    assert_eq!(
+        report.kept_age_seconds,
+        Some((exported_at() - all[2].payload.ts).num_seconds())
+    );
+
+    // Kept only up to record 2: records 3 and 4 are not covered by a kept
+    // checkpoint, and the report says so.
+    let report = case(&records, &outcomes, &all, &all[..1]).verify().unwrap();
+    assert_eq!(report.records_after_kept, 2);
+    let finding = report
+        .not_protected()
+        .into_iter()
+        .find(|f| f.kind == "after_kept_checkpoint")
+        .expect("records after the newest kept checkpoint are reported");
+    assert!(
+        finding.detail.contains("2 record(s) after record 2"),
+        "{}",
+        finding.detail
+    );
+
+    // Cut to three records, with checkpoint 4 dropped: the kept copy of 4
+    // shows that records were removed.
+    assert_eq!(
+        case(&records[..3], &outcomes, &all[..2], &all).verify(),
+        Err(CheckpointError::Ahead {
+            seq: 4,
+            head_seq: 3
+        }
+        .into())
+    );
+
+    // Records 3 and 4 rewritten and re-signed with new checkpoints: the
+    // kept copy of 3 differs from the new record 3.
+    let rewritten = rewritten(&records);
+    let new_checkpoints = common::checkpoints(&rewritten);
+    assert_eq!(
+        case(&rewritten, &outcomes[..1], &new_checkpoints, &all).verify(),
+        Err(CheckpointError::Mismatch { seq: 3 }.into())
+    );
+    // A folder holding both histories' checkpoint 3 is refused on its own.
+    let forked = [all[0].clone(), all[1].clone(), new_checkpoints[1].clone()];
+    assert_eq!(
+        case(&records, &outcomes, &all, &forked).verify(),
+        Err(CheckpointError::KeptFork { seq: 3 }.into())
+    );
+    // Kept checkpoints that skip one are refused: something is missing.
+    let gap = [all[0].clone(), all[2].clone()];
+    assert_eq!(
+        case(&records, &outcomes, &all, &gap).verify(),
+        Err(CheckpointError::KeptGap {
+            seq: 4,
+            previous: 2
+        }
+        .into())
+    );
+    // Records intact, but the bundle's checkpoint history replaced.
+    let replaced = [all[0].clone(), checkpoint_at(&records, 4, Some(&all[0]))];
+    assert_eq!(
+        case(&records, &outcomes, &replaced, &all[..2]).verify(),
+        Err(CheckpointError::KeptAbsent { seq: 3 }.into())
+    );
+
+    // A segment after record 3: kept checkpoints older than it are part of
+    // the history but are not compared with it…
+    let start = SegmentStart {
+        seq: 3,
+        hash: &records[2].hash,
+    };
+    let segment = |kept| Case {
+        start,
+        records: &records[3..],
+        outcomes: &[],
+        checkpoints: &all[1..],
+        kept,
+        signed: true,
+    };
+    let report = segment(&all[..]).verify().unwrap();
+    assert_eq!(
+        (report.kept_checkpoint, report.records_after_kept),
+        (Some(4), 0)
+    );
+    // …and when every kept one is older, nothing can be compared.
+    assert_eq!(
+        segment(&all[..1]).verify(),
+        Err(CheckpointError::KeptBeforeSegment {
+            seq: 2,
+            start_seq: 3
+        }
+        .into())
+    );
 }
 
 #[test]
@@ -320,7 +442,7 @@ fn a_segment_start_is_never_trusted_on_its_own() {
     };
 
     // The checkpoint of record 2 is in the bundle: it vouches for the start.
-    let report = segment(&checkpoints, None).verify().unwrap();
+    let report = segment(&checkpoints, &[]).verify().unwrap();
     assert_eq!(
         (report.after_seq, report.last_seq, report.records),
         (2, 4, 2)
@@ -332,15 +454,17 @@ fn a_segment_start_is_never_trusted_on_its_own() {
 
     // No checkpoint at the start: refused…
     assert_eq!(
-        segment(&checkpoints[1..], None).verify(),
+        segment(&checkpoints[1..], &[]).verify(),
         Err(BundleFailure::UnvouchedStart { after_seq: 2 })
     );
     assert_eq!(
-        segment(&[], None).verify(),
+        segment(&[], &[]).verify(),
         Err(BundleFailure::UnvouchedStart { after_seq: 2 })
     );
     // …unless the operator's kept checkpoint is that one.
-    let report = segment(&[], Some(&checkpoints[0])).verify().unwrap();
+    let report = segment(&[], std::slice::from_ref(&checkpoints[0]))
+        .verify()
+        .unwrap();
     assert_eq!(report.kept_checkpoint, Some(2));
 
     // A start that claims another hash for record 2.
@@ -350,7 +474,7 @@ fn a_segment_start_is_never_trusted_on_its_own() {
             seq: 2,
             hash: &wrong,
         },
-        ..segment(&checkpoints, None)
+        ..segment(&checkpoints, &[])
     };
     assert_eq!(
         moved.verify(),
@@ -359,7 +483,7 @@ fn a_segment_start_is_never_trusted_on_its_own() {
     // A kept checkpoint older than the segment cannot be compared with it.
     let first = checkpoint_at(&records, 1, None);
     assert_eq!(
-        segment(&checkpoints, Some(&first)).verify(),
+        segment(&checkpoints, std::slice::from_ref(&first)).verify(),
         Err(CheckpointError::KeptBeforeSegment {
             seq: 1,
             start_seq: 2
@@ -378,7 +502,7 @@ fn records_outcomes_and_checkpoints_that_do_not_belong_are_refused() {
         records,
         outcomes,
         checkpoints,
-        kept: None,
+        kept: &[],
         signed: true,
     };
     let fails = |case: Case<'_>| case.verify().unwrap_err();
@@ -408,7 +532,8 @@ fn records_outcomes_and_checkpoints_that_do_not_belong_are_refused() {
             keys: &keys,
             dev_keys: DevKeys::Refuse,
             now: exported_at(),
-            kept: None,
+            kept: &[],
+            max_kept_age: None,
         },
     );
     assert!(matches!(short, Err(BundleFailure::Segment(_))), "{short:?}");
@@ -465,7 +590,7 @@ fn checkpoints_that_do_not_fit_the_records_and_unreadable_lines_are_refused() {
         records,
         outcomes,
         checkpoints,
-        kept: None,
+        kept: &[],
         signed: true,
     };
     let fails = |case: Case<'_>| case.verify().unwrap_err();
@@ -510,7 +635,8 @@ fn checkpoints_that_do_not_fit_the_records_and_unreadable_lines_are_refused() {
             keys: &keys,
             dev_keys: DevKeys::Refuse,
             now: exported_at(),
-            kept: None,
+            kept: &[],
+            max_kept_age: None,
         },
     )
     .unwrap_err();
@@ -545,6 +671,8 @@ fn verify_at(bundle: &Path, kept: Option<&Path>) -> Result<BundleReport, VerifyE
         bundle,
         keys: &keys_file(),
         expect_checkpoint: kept,
+        kept_checkpoints: None,
+        max_checkpoint_age: None,
         dev: false,
         now: exported_at(),
     })
@@ -734,6 +862,8 @@ fn only_a_bundle_and_only_the_operators_keys_are_accepted() {
         bundle: &bundle,
         keys: &inside,
         expect_checkpoint: None,
+        kept_checkpoints: None,
+        max_checkpoint_age: None,
         dev: false,
         now: exported_at(),
     })
@@ -748,6 +878,8 @@ fn only_a_bundle_and_only_the_operators_keys_are_accepted() {
         bundle: &bundle,
         keys: &nested,
         expect_checkpoint: None,
+        kept_checkpoints: None,
+        max_checkpoint_age: None,
         dev: false,
         now: exported_at(),
     })
@@ -771,6 +903,8 @@ fn only_a_bundle_and_only_the_operators_keys_are_accepted() {
         bundle: &vectors().join("bundle-v1"),
         keys: &partial,
         expect_checkpoint: None,
+        kept_checkpoints: None,
+        max_checkpoint_age: None,
         dev: false,
         now: exported_at(),
     })
@@ -792,6 +926,8 @@ fn only_a_bundle_and_only_the_operators_keys_are_accepted() {
             bundle: &vectors().join("bundle-v1"),
             keys: &partial,
             expect_checkpoint: None,
+            kept_checkpoints: None,
+            max_checkpoint_age: None,
             dev: false,
             now: exported_at(),
         })
@@ -826,6 +962,8 @@ fn a_development_bundle_needs_the_dev_flag() {
             bundle: &out,
             keys: &keys,
             expect_checkpoint: None,
+            kept_checkpoints: None,
+            max_checkpoint_age: None,
             dev,
             now: exported_at(),
         })
@@ -949,7 +1087,7 @@ fn a_compromised_key_cannot_vouch_for_backdated_records() {
         records: &forged,
         outcomes: &[],
         checkpoints: &checkpoints[..1],
-        kept: Some(&checkpoints[0]),
+        kept: std::slice::from_ref(&checkpoints[0]),
         signed: true,
     };
     let limit = |validity: KeyValidity| {
@@ -985,7 +1123,7 @@ fn a_compromised_key_cannot_vouch_for_backdated_records() {
         records,
         outcomes: &[],
         checkpoints: &checkpoints,
-        kept: Some(&checkpoints[1]),
+        kept: std::slice::from_ref(&checkpoints[1]),
         signed: true,
     };
     let seq_only = limit(KeyValidity {
@@ -1007,7 +1145,7 @@ fn a_compromised_key_cannot_vouch_for_backdated_records() {
         },
     )]);
     let unkept = Case {
-        kept: None,
+        kept: &[],
         ..honest(&records)
     };
     assert!(matches!(
@@ -1050,4 +1188,248 @@ fn the_trusted_keys_file_carries_key_limits() {
     )
     .unwrap();
     assert!(kavach_evidence_cli::verify::load_trusted_keys(&path, &bundle).is_err());
+}
+
+// ------------------------------------------------- a folder of kept checkpoints
+
+/// The checked-in bundle-v2's checkpoints (records 2, 3 and 5), one line each.
+fn v2_checkpoints() -> Vec<String> {
+    fs::read_to_string(vectors().join("bundle-v2").join(CHECKPOINTS_FILE))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// A folder of kept checkpoints as the fetch script leaves it: one file each.
+fn kept_folder(name: &str, lines: &[&str]) -> PathBuf {
+    let dir = scratch(name);
+    fs::create_dir(&dir).unwrap();
+    for (i, line) in lines.iter().enumerate() {
+        fs::write(dir.join(format!("checkpoint-{i}.json")), line).unwrap();
+    }
+    dir
+}
+
+fn verify_v2(
+    folder: &Path,
+    max_age: Option<chrono::TimeDelta>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<BundleReport, VerifyError> {
+    verify_dir(&VerifyRequest {
+        bundle: &vectors().join("bundle-v2"),
+        keys: &vectors().join("bundle-v2.keys.json"),
+        expect_checkpoint: None,
+        kept_checkpoints: Some(folder),
+        max_checkpoint_age: max_age,
+        dev: false,
+        now,
+    })
+}
+
+fn at_utc(text: &str) -> chrono::DateTime<chrono::Utc> {
+    text.parse().unwrap()
+}
+
+/// `verify-bundle --kept-checkpoints <dir>`: the folder the fetch script
+/// fills from the off-host bucket. The same cases run against the
+/// independent Python verifier (conformance/test_kavach_verify.py).
+#[test]
+fn a_folder_of_kept_checkpoints_is_verified_and_bounds_the_claim() {
+    let lines = v2_checkpoints();
+    let line = |i: usize| lines[i].as_str();
+    let now = at_utc("2026-10-02T06:30:00Z");
+
+    // All three, one of them copied twice: verified, nothing after the newest.
+    let all = kept_folder("kept-all", &[line(2), line(0), line(1), line(1)]);
+    let report = verify_v2(&all, None, now).unwrap();
+    assert_eq!(
+        (
+            report.kept_checkpoint,
+            report.kept_checkpoints,
+            report.records_after_kept
+        ),
+        (Some(5), 3, 0)
+    );
+    // 05:31:15 to 06:30:00.
+    assert_eq!(report.kept_age_seconds, Some(3525));
+    assert!(!kinds(&report).contains(&"after_kept_checkpoint"));
+    assert!(!kinds(&report).contains(&"no_kept_checkpoint"));
+
+    // Only records 2 and 3 kept: records 4 and 5 are reported.
+    let older = kept_folder("kept-older", &[line(0), line(1)]);
+    let report = verify_v2(&older, None, now).unwrap();
+    assert_eq!(report.records_after_kept, 2);
+    assert!(kinds(&report).contains(&"after_kept_checkpoint"));
+
+    // Records 2 and 5 without 3: not one history.
+    let gap = kept_folder("kept-gap", &[line(0), line(2)]);
+    let err = verify_v2(&gap, None, now).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            VerifyError::Bundle(BundleFailure::Checkpoint(CheckpointError::KeptGap {
+                seq: 5,
+                previous: 2
+            }))
+        ),
+        "{err}"
+    );
+    assert_eq!(err.class(), "checkpoint");
+
+    // --max-checkpoint-age: the newest kept one must be recent enough.
+    let hour = chrono::TimeDelta::hours(1);
+    let err = verify_v2(&all, Some(hour), at_utc("2026-10-02T08:00:00Z")).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            VerifyError::Bundle(BundleFailure::Checkpoint(CheckpointError::KeptStale {
+                seq: 5,
+                ..
+            }))
+        ),
+        "{err}"
+    );
+    assert_eq!(err.class(), "checkpoint");
+    assert!(verify_v2(&all, Some(hour), now).is_ok());
+
+    for dir in [all, older, gap] {
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// Whatever is in the folder came from outside: anything that is not a
+/// regular `.json` file of one checkpoint is refused, not skipped.
+#[test]
+fn a_kept_folder_is_untrusted_input() {
+    let lines = v2_checkpoints();
+    let now = at_utc("2026-10-02T06:30:00Z");
+    let refused = |dir: &Path, what: &str| {
+        let err = verify_v2(dir, None, now).unwrap_err();
+        assert!(matches!(err, VerifyError::Kept(_)), "{what}: {err}");
+        assert_eq!(err.class(), "input");
+        assert!(err.to_string().contains(what), "{what}: {err}");
+    };
+
+    let empty = kept_folder("kept-empty", &[]);
+    refused(&empty, "holds no checkpoints");
+
+    let other = kept_folder("kept-other", &[&lines[0]]);
+    fs::write(other.join("notes.txt"), "hello").unwrap();
+    refused(&other, "notes.txt");
+
+    let nested = kept_folder("kept-nested", &[&lines[0]]);
+    fs::create_dir(nested.join("more.json")).unwrap();
+    refused(&nested, "not a regular file");
+
+    #[cfg(unix)]
+    let linked = {
+        let linked = kept_folder("kept-link", &[&lines[0]]);
+        std::os::unix::fs::symlink(
+            vectors().join("bundle-v2.keys.json"),
+            linked.join("link.json"),
+        )
+        .unwrap();
+        refused(&linked, "not a regular file");
+        linked
+    };
+
+    let big = kept_folder("kept-big", &[&lines[0]]);
+    fs::write(big.join("big.json"), " ".repeat(65 * 1024)).unwrap();
+    refused(&big, "too large");
+
+    let two = kept_folder("kept-two", &[&format!("{}\n{}", lines[0], lines[1])]);
+    refused(&two, "checkpoint-0.json");
+
+    let unknown = kept_folder(
+        "kept-unknown",
+        &[&lines[0].replacen('{', "{\"extra\":1,", 1)],
+    );
+    refused(&unknown, "checkpoint-0.json");
+
+    // Kept checkpoints are never taken from the bundle being verified.
+    let err = verify_v2(&vectors().join("bundle-v2"), None, now).unwrap_err();
+    assert!(err.to_string().contains("never from the bundle"), "{err}");
+
+    // A maximum age needs something to measure.
+    let err = verify_dir(&VerifyRequest {
+        bundle: &vectors().join("bundle-v2"),
+        keys: &vectors().join("bundle-v2.keys.json"),
+        expect_checkpoint: None,
+        kept_checkpoints: None,
+        max_checkpoint_age: Some(chrono::TimeDelta::hours(1)),
+        dev: false,
+        now,
+    })
+    .unwrap_err();
+    assert!(matches!(err, VerifyError::Kept(_)), "{err}");
+
+    for dir in [empty, other, nested, big, two, unknown] {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[cfg(unix)]
+    fs::remove_dir_all(linked).unwrap();
+}
+
+#[test]
+fn a_maximum_age_is_a_number_and_a_unit() {
+    use kavach_evidence_cli::verify::parse_age;
+    assert_eq!(parse_age("90s"), Ok(chrono::TimeDelta::seconds(90)));
+    assert_eq!(parse_age("90m"), Ok(chrono::TimeDelta::minutes(90)));
+    assert_eq!(parse_age("2h"), Ok(chrono::TimeDelta::hours(2)));
+    assert_eq!(parse_age("1d"), Ok(chrono::TimeDelta::days(1)));
+    for bad in ["", "h", "0m", "-1h", "1.5h", "1 h", "1w", "99999999999d"] {
+        assert!(parse_age(bad).is_err(), "{bad:?} was accepted");
+    }
+}
+
+#[test]
+fn the_command_takes_a_kept_folder_and_a_maximum_age() {
+    let lines = v2_checkpoints();
+    let older = kept_folder("cli-kept-older", &[&lines[0], &lines[1]]);
+    let bundle = vectors().join("bundle-v2");
+    let keys = vectors().join("bundle-v2.keys.json");
+    let args = |extra: &[&str]| {
+        let mut args = vec![
+            bundle.to_str().unwrap().to_string(),
+            "--keys".into(),
+            keys.to_str().unwrap().into(),
+            "--kept-checkpoints".into(),
+            older.to_str().unwrap().into(),
+            "--at".into(),
+            "2026-10-02T06:30:00Z".into(),
+        ];
+        args.extend(extra.iter().map(|s| (*s).to_string()));
+        args
+    };
+    let run_with = |extra: &[&str]| {
+        let args = args(extra);
+        run(&args.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+
+    let (code, text) = run_with(&["--json"]);
+    assert_eq!(code, Some(EXIT_WARNINGS), "{text}");
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["verified"]["kept_checkpoint"], 3);
+    assert_eq!(json["verified"]["kept_checkpoints"], 2);
+    assert_eq!(json["verified"]["records_after_kept"], 2);
+    assert_eq!(json["verified"]["kept_age_seconds"], 3565);
+    assert!(json["not_protected"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["kind"] == "after_kept_checkpoint"));
+
+    let (code, text) = run_with(&[]);
+    assert_eq!(code, Some(EXIT_WARNINGS), "{text}");
+    assert!(
+        text.contains("kept checkpoints: 2, the newest matches record 3"),
+        "{text}"
+    );
+
+    let (code, text) = run_with(&["--max-checkpoint-age", "30m"]);
+    assert_eq!(code, Some(EXIT_FAILED), "{text}");
+    assert!(text.contains("--max-checkpoint-age"), "{text}");
+
+    fs::remove_dir_all(older).unwrap();
 }

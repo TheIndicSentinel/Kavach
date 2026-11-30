@@ -18,11 +18,11 @@
 //! the caller supplies the streams and compares each file with the digest
 //! in the manifest.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::iter::Peekable;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::agent_evidence::{
     check_record, is_dev_key, outcome_verifies, AgentDecisionRecord, ChainEntry, ChainError,
@@ -33,7 +33,7 @@ use crate::bundle::{
     OUTCOMES_FILE, RECORDS_FILE, RESOLUTIONS_FILE, RESOLUTIONS_SINCE,
 };
 use crate::chain_record::ChainRecord;
-use crate::checkpoint::{check_one, Checkpoint, CheckpointError, Scope};
+use crate::checkpoint::{check_kept_set, check_one, Checkpoint, CheckpointError, Scope};
 use crate::keys::PublicKey;
 use crate::outcome_resolution::{
     check_against_outcome, check_form, governing, resolution_verifies, Governing, ResolutionRecord,
@@ -94,8 +94,11 @@ pub struct VerifyOptions<'a> {
     pub dev_keys: DevKeys,
     /// The reference time for "this allow's credential has expired".
     pub now: DateTime<Utc>,
-    /// A checkpoint the operator kept out of band.
-    pub kept: Option<&'a Checkpoint>,
+    /// Checkpoints the operator kept out of band (one, or a folder of
+    /// them, in any order). They must form one history.
+    pub kept: &'a [Checkpoint],
+    /// The newest kept checkpoint may be at most this old at `now`.
+    pub max_kept_age: Option<TimeDelta>,
 }
 
 /// A count, with the first few items.
@@ -173,7 +176,7 @@ impl VerifyOptions<'_> {
         seq: i64,
         ts: DateTime<Utc>,
     ) -> Result<(), BundleFailure> {
-        let kept_seq = self.kept.map(|kept| kept.payload.seq);
+        let kept_seq = self.kept.iter().map(|kept| kept.payload.seq).max();
         match self
             .validity
             .get(kid)
@@ -205,8 +208,15 @@ pub struct BundleReport {
     pub last_checkpoint: Option<i64>,
     /// Records newer than that checkpoint.
     pub uncovered_records: u64,
-    /// `seq` of the kept checkpoint the chain was compared with.
+    /// `seq` of the newest kept checkpoint the chain was compared with.
     pub kept_checkpoint: Option<i64>,
+    /// Distinct kept checkpoints supplied (identical copies count once).
+    pub kept_checkpoints: u64,
+    /// Records newer than the newest kept checkpoint: a cut or rewrite of
+    /// them would not be noticed.
+    pub records_after_kept: u64,
+    /// Age in seconds of the newest kept checkpoint at `now`.
+    pub kept_age_seconds: Option<i64>,
     /// Allows past their credential's expiry with no outcome.
     pub outcome_missing: Tally,
     /// Outcomes recorded as `unknown` (sent, result not known). In version 4 and later,
@@ -260,6 +270,17 @@ impl BundleReport {
                 "not compared with a kept checkpoint: a chain cut short or rewritten by someone \
                  holding the keys would not be noticed"
                     .into(),
+            );
+        }
+        if let Some(seq) = self.kept_checkpoint.filter(|_| self.records_after_kept > 0) {
+            finding(
+                "after_kept_checkpoint",
+                format!(
+                    "{} record(s) after record {seq} are not covered by a kept checkpoint: a \
+                     chain cut short or rewritten after it by someone holding the keys would \
+                     not be noticed",
+                    self.records_after_kept
+                ),
             );
         }
         if self.uncovered_records > 0 {
@@ -377,7 +398,8 @@ struct Checkpoints {
     last_covering: Option<i64>,
     first: Option<(i64, bool)>,
     start_vouched: bool,
-    kept_present: bool,
+    /// Kept checkpoints (by `seq`) found among the bundle's.
+    kept_present: BTreeSet<i64>,
     clock_notes: Tally,
 }
 
@@ -387,8 +409,10 @@ struct Run<'a, C: Iterator> {
     opts: &'a VerifyOptions<'a>,
     checkpoints: Numbered<C>,
     seen: Checkpoints,
-    /// Hash of the record the kept checkpoint names, once it goes by.
-    kept_record_hash: Option<String>,
+    /// The kept checkpoints, one history, by `seq`.
+    kept: BTreeMap<i64, &'a Checkpoint>,
+    /// Hash of each record a kept checkpoint names, once it goes by.
+    kept_record_hashes: BTreeMap<i64, String>,
 }
 
 impl<C: Iterator<Item = Result<Checkpoint, String>>> Run<'_, C> {
@@ -396,8 +420,8 @@ impl<C: Iterator<Item = Result<Checkpoint, String>>> Run<'_, C> {
     /// each is verified and linked to the one before; the one at `seq` must
     /// name `hash`.
     fn checkpoints_through(&mut self, seq: i64, hash: &str) -> Result<(), BundleFailure> {
-        if self.opts.kept.is_some_and(|kept| kept.payload.seq == seq) {
-            self.kept_record_hash = Some(hash.into());
+        if self.kept.contains_key(&seq) {
+            self.kept_record_hashes.insert(seq, hash.into());
         }
         while self
             .checkpoints
@@ -460,52 +484,55 @@ impl<C: Iterator<Item = Result<Checkpoint, String>>> Run<'_, C> {
             self.seen.first = Some((p.seq, from_first));
         }
         if self
-            .opts
             .kept
+            .get(&p.seq)
             .is_some_and(|kept| kept.hash == checkpoint.hash)
         {
-            self.seen.kept_present = true;
+            self.seen.kept_present.insert(p.seq);
         }
         self.seen.count += 1;
         self.seen.previous = Some((p.seq, checkpoint.hash.clone(), p.ts));
         Ok(())
     }
 
-    /// The kept checkpoint against what went by.
+    /// The kept checkpoints against what went by: each one inside the
+    /// segment must name its record's hash and, where the bundle's
+    /// checkpoints cover it, be among them. Returns the newest one's `seq`.
     fn check_kept(&self, last_seq: i64) -> Result<Option<i64>, BundleFailure> {
-        let Some(kept) = self.opts.kept else {
+        let Some((&newest, _)) = self.kept.last_key_value() else {
             return Ok(None);
         };
-        let seq = kept.payload.seq;
-        if seq < self.after_seq {
+        if newest < self.after_seq {
             return Err(CheckpointError::KeptBeforeSegment {
-                seq,
+                seq: newest,
                 start_seq: self.after_seq,
             }
             .into());
         }
-        match &self.kept_record_hash {
-            // The chain ends before a checkpoint the operator kept.
-            None => {
-                return Err(CheckpointError::Ahead {
-                    seq,
-                    head_seq: last_seq,
+        for (&seq, kept) in self.kept.range(self.after_seq..) {
+            match self.kept_record_hashes.get(&seq) {
+                // The chain ends before a checkpoint the operator kept.
+                None => {
+                    return Err(CheckpointError::Ahead {
+                        seq,
+                        head_seq: last_seq,
+                    }
+                    .into())
                 }
-                .into())
+                Some(hash) if *hash != kept.payload.head_hash => {
+                    return Err(CheckpointError::Mismatch { seq }.into())
+                }
+                Some(_) => {}
             }
-            Some(hash) if *hash != kept.payload.head_hash => {
-                return Err(CheckpointError::Mismatch { seq }.into())
+            let covered = self
+                .seen
+                .first
+                .is_some_and(|(first_seq, from_first)| first_seq <= seq || from_first);
+            if covered && !self.seen.kept_present.contains(&seq) {
+                return Err(CheckpointError::KeptAbsent { seq }.into());
             }
-            Some(_) => {}
         }
-        let covered = self
-            .seen
-            .first
-            .is_some_and(|(first_seq, from_first)| first_seq <= seq || from_first);
-        if covered && !self.seen.kept_present {
-            return Err(CheckpointError::KeptAbsent { seq }.into());
-        }
-        Ok(Some(seq))
+        Ok(Some(newest))
     }
 
     /// After the last record: no checkpoint may be left over, the kept
@@ -521,9 +548,10 @@ impl<C: Iterator<Item = Result<Checkpoint, String>>> Run<'_, C> {
             .into());
         }
         let kept_checkpoint = self.check_kept(last_seq)?;
-        let kept_vouches = self.opts.kept.is_some_and(|kept| {
-            kept.payload.seq == segment.after_seq && kept.payload.head_hash == segment.after_hash
-        });
+        let kept_vouches = self
+            .kept
+            .get(&segment.after_seq)
+            .is_some_and(|kept| kept.payload.head_hash == segment.after_hash);
         if segment.after_seq > 0 && !self.seen.start_vouched && !kept_vouches {
             return Err(BundleFailure::UnvouchedStart {
                 after_seq: segment.after_seq,
@@ -802,8 +830,23 @@ where
         partition_id: p.partition_id,
         chain: &p.chain,
     };
-    if let Some(kept) = opts.kept {
-        check_one(kept, scope, opts.keys, opts.dev_keys)?;
+    // The kept checkpoints: one history, and recent enough if asked.
+    let kept: BTreeMap<i64, &Checkpoint> =
+        check_kept_set(opts.kept, scope, opts.keys, opts.dev_keys)?
+            .into_iter()
+            .map(|kept| (kept.payload.seq, kept))
+            .collect();
+    let newest_kept = kept.last_key_value().map(|(_, kept)| *kept);
+    let kept_age = newest_kept.map(|kept| opts.now - kept.payload.ts);
+    if let (Some(newest), Some(age), Some(max)) = (newest_kept, kept_age, opts.max_kept_age) {
+        if age > max {
+            return Err(CheckpointError::KeptStale {
+                seq: newest.payload.seq,
+                age_seconds: age.num_seconds(),
+                max_seconds: max.num_seconds(),
+            }
+            .into());
+        }
     }
     let mut records = Numbered::new(records, RECORDS_FILE);
     let mut outcomes = Numbered::new(outcomes, OUTCOMES_FILE);
@@ -813,7 +856,8 @@ where
         opts,
         checkpoints: Numbered::new(checkpoints, CHECKPOINTS_FILE),
         seen: Checkpoints::default(),
-        kept_record_hash: None,
+        kept,
+        kept_record_hashes: BTreeMap::new(),
     };
 
     let mut last_seq = segment.after_seq;
@@ -937,6 +981,10 @@ where
         last_checkpoint: run.seen.last_covering,
         uncovered_records: u64::try_from(last_seq - covered_through).unwrap_or(0),
         kept_checkpoint,
+        kept_checkpoints: run.kept.len() as u64,
+        records_after_kept: kept_checkpoint
+            .map_or(0, |seq| u64::try_from(last_seq - seq).unwrap_or(0)),
+        kept_age_seconds: kept_age.map(|age| age.num_seconds()),
         outcome_missing: missing,
         outcome_unknown: unknown,
         outcome_conflicted: conflicted,

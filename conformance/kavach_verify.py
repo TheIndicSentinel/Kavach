@@ -1046,14 +1046,12 @@ class Verifier:
 
     # -- checkpoints -----------------------------------------------------------
     def checkpoint(self, obj, manifest, where):
-        _members(obj, ["kind", "version", "tenant_id", "partition_id", "chain", "seq", "head_hash",
-                       "prev_checkpoint_hash", "key_id", "time_sync", "ts", "hash", "sig"],
-                 what=where)
+        _members(obj, CHECKPOINT_MEMBERS, what=where)
         if obj["kind"] != "evidence_checkpoint" or obj["version"] != 1:
             raise Refused(f"{where}: not a version 1 checkpoint")
         if (obj["tenant_id"], obj["partition_id"], obj["chain"]) != (
                 manifest["tenant_id"], manifest["partition_id"], manifest["chain"]):
-            raise Refused(f"{where}: belongs to another chain")
+            raise Refused(f"{where}: belongs to another tenant, partition or chain")
         _int(obj["seq"], "seq", 1)
         for member in ("head_hash", "prev_checkpoint_hash", "hash"):
             if not is_hash(obj[member]):
@@ -1108,12 +1106,92 @@ class Verifier:
                 raise Refused(f"{where}: its head hash differs from record {seq}: the chain was rewritten")
 
 
-def verify_bundle(directory, keys_path, kept_path=None, dev=False, now=None):
+CHECKPOINT_MEMBERS = ["kind", "version", "tenant_id", "partition_id", "chain", "seq", "head_hash",
+                      "prev_checkpoint_hash", "key_id", "time_sync", "ts", "hash", "sig"]
+MAX_KEPT_FILE = 64 * 1024
+MAX_KEPT_FILES = 100_000
+# --max-checkpoint-age at most ten years: as the Rust verifier.
+MAX_AGE_SECONDS = 3650 * 86400
+
+
+def parse_age(text):
+    """`--max-checkpoint-age`: a whole number above zero and s, m, h or d.
+    Returns seconds; raises ValueError otherwise."""
+    units = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+    number, unit = text[:-1], text[-1:]
+    if not number or not number.isascii() or not number.isdigit() or unit not in units:
+        raise ValueError(f"{text!r}: give a whole number above zero and s, m, h or d (e.g. 2h)")
+    seconds = int(number) * units[unit]
+    if seconds <= 0 or seconds > MAX_AGE_SECONDS:
+        raise ValueError(f"{text!r}: give a whole number above zero and s, m, h or d (e.g. 2h), "
+                         "at most 3650d")
+    return seconds
+
+
+def load_kept_dir(path, bundle):
+    """A folder of kept checkpoints, one per `.json` file. Everything in it came
+    from outside: anything else is refused, not skipped."""
+    if os.path.commonpath([os.path.realpath(bundle), os.path.realpath(path)]) == os.path.realpath(bundle):
+        raise Refused("the kept-checkpoint folder is inside the bundle; kept checkpoints must come "
+                      "from the operator, never from the bundle")
+    names = []
+    with os.scandir(path) as entries:
+        for entry in entries:
+            # is_file(follow_symlinks=False): a symbolic link is refused.
+            if not entry.is_file(follow_symlinks=False):
+                raise Refused(f"{entry.name}: not a regular file")
+            if not entry.name.endswith(".json"):
+                raise Refused(f"{entry.name}: only .json files of one checkpoint each belong in the folder")
+            names.append(entry.name)
+            if len(names) > MAX_KEPT_FILES:
+                raise Refused(f"the folder holds more than {MAX_KEPT_FILES} files")
+    if not names:
+        raise Refused("the folder holds no checkpoints")
+    kept = []
+    for name in sorted(names):
+        file = os.path.join(path, name)
+        if os.lstat(file).st_size > MAX_KEPT_FILE:
+            raise Refused(f"{name}: too large")
+        with open(file, "rb") as handle:
+            raw = handle.read(MAX_KEPT_FILE + 1)
+        body = raw[:-1] if raw.endswith(b"\n") else raw
+        if b"\n" in body:
+            raise Refused(f"{name}: more than one line; a file holds one checkpoint")
+        try:
+            obj = _parse_line(body, name, 1)
+            _members(obj, CHECKPOINT_MEMBERS, what=name)
+        except Refused as error:
+            raise Refused(f"{name}: {error}") from None
+        kept.append(obj)
+    return kept
+
+
+def check_kept_set(v, kept, manifest):
+    """The kept checkpoints as one history: each verified, identical copies
+    once, no two at one seq, each linked to the one before. Sorted."""
+    for obj in kept:
+        obj["_when"] = v.checkpoint(obj, manifest, f"kept checkpoint {obj.get('seq')}")
+    distinct = {}
+    for obj in sorted(kept, key=lambda o: (o["seq"], o["hash"])):
+        distinct.setdefault(obj["hash"], obj)
+    ordered = sorted(distinct.values(), key=lambda o: o["seq"])
+    for previous, nxt in zip(ordered, ordered[1:]):
+        if nxt["seq"] == previous["seq"]:
+            raise Refused(f"two different kept checkpoints for record {nxt['seq']}: the history forked")
+        if nxt["prev_checkpoint_hash"] != previous["hash"]:
+            raise Refused(f"the kept checkpoints for records {previous['seq']} and {nxt['seq']} do not "
+                          "link: one between them is missing")
+    return ordered
+
+
+def verify_bundle(directory, keys_path, kept_path=None, dev=False, now=None, kept_dir=None, max_age=None):
     """Returns a report dict; raises Refused if the bundle does not verify. The
-    Refused carries `cls`, the coarse failure class (spec section 10.2)."""
+    Refused carries `cls`, the coarse failure class (spec section 10.2).
+    `kept_dir` is a folder of kept checkpoints; `max_age`, in seconds, bounds
+    the newest kept checkpoint's age at `now`."""
     stage = ["layout"]
     try:
-        return _verify_bundle(directory, keys_path, kept_path, dev, now, stage)
+        return _verify_bundle(directory, keys_path, kept_path, dev, now, stage, kept_dir, max_age)
     except Refused as error:
         if error.cls == "read" and stage[0] in ("manifest", "layout"):
             error.cls = stage[0]
@@ -1122,7 +1200,7 @@ def verify_bundle(directory, keys_path, kept_path=None, dev=False, now=None):
         raise
 
 
-def _verify_bundle(directory, keys_path, kept_path, dev, now, stage):
+def _verify_bundle(directory, keys_path, kept_path, dev, now, stage, kept_dir=None, max_age=None):
     real = os.path.realpath(directory)
     stage[0] = "input"
     if os.path.commonpath([real, os.path.realpath(keys_path)]) == real:
@@ -1176,17 +1254,30 @@ def _verify_bundle(directory, keys_path, kept_path, dev, now, stage):
         if len(lines) != count:
             raise Refused(f"{name}.jsonl: {len(lines)} lines, the manifest says {count}", cls="digest")
 
-    kept = None
+    supplied = []
     stage[0] = "input"
     if kept_path is not None:
         with open(kept_path, "r", encoding="utf-8") as handle:
             rows = [row for row in handle.read().split("\n") if row.strip()]
         if not rows:
             raise Refused("the kept checkpoint file is empty")
-        kept = loads(rows[-1])
-        kept_when = v.checkpoint(kept, manifest, "kept checkpoint")
-        v.kept_seq = kept["seq"]
-        v._limits(kept["key_id"], kept["seq"], kept_when, "kept checkpoint")
+        supplied.append(loads(rows[-1]))
+    if kept_dir is not None:
+        supplied.extend(load_kept_dir(kept_dir, directory))
+    if max_age is not None and not supplied:
+        raise Refused("--max-checkpoint-age needs --kept-checkpoints or --expect-checkpoint")
+    kept, newest, kept_age = [], None, None
+    if supplied:
+        stage[0] = "checkpoint"
+        kept = check_kept_set(v, supplied, manifest)
+        newest = kept[-1]
+        kept_age = int((v.now - newest["_when"]).total_seconds())
+        if max_age is not None and kept_age > max_age:
+            raise Refused(f"the newest kept checkpoint (record {newest['seq']}) is {kept_age} s old, "
+                          f"more than --max-checkpoint-age allows ({max_age} s)")
+        v.kept_seq = newest["seq"]
+        for obj in kept:
+            v._limits(obj["key_id"], obj["seq"], obj["_when"], f"kept checkpoint {obj['seq']}")
 
     exported = parse_time(manifest["exported_at"], "exported_at")
     if "key_id" in manifest:
@@ -1200,31 +1291,48 @@ def _verify_bundle(directory, keys_path, kept_path, dev, now, stage):
     v.settle(unknown, found)
     stage[0] = "checkpoint"
     have, covered = v.checkpoints(cp_lines, records, manifest, kept)
-    stage[0] = "segment"
 
     seg = manifest["segment"]
+    # Kept checkpoints against the chain: a difference is class "checkpoint",
+    # as in the Rust verifier (spec section 10.3).
+    if newest is not None and newest["seq"] < seg["after_seq"]:
+        raise Refused(f"the newest kept checkpoint (record {newest['seq']}) is older than the segment, "
+                      f"which follows record {seg['after_seq']}: it cannot be compared")
+    by_seq = {r["seq"]: r["hash"] for r in records}
+    for obj in kept:
+        seq = obj["seq"]
+        if seq < seg["after_seq"]:
+            continue
+        if seq > seg["last_seq"]:
+            raise Refused(f"the kept checkpoint for record {seq} is newer than the records, which end at "
+                          f"{seg['last_seq']}: records were removed")
+        if seq == seg["after_seq"]:
+            if obj["head_hash"] != seg["after_hash"]:
+                raise Refused("the kept checkpoint differs from the segment's start")
+        else:
+            if obj["head_hash"] != by_seq[seq]:
+                raise Refused(f"the kept checkpoint for record {seq} differs from the chain: it was rewritten")
+            if have and seq <= max(have) and have.get(seq) != obj["head_hash"]:
+                raise Refused(f"the kept checkpoint for record {seq} is not among the bundle's checkpoints")
+    stage[0] = "segment"
     if seg["after_seq"] != 0:
-        vouched = have.get(seg["after_seq"]) == seg["after_hash"] or (
-            kept is not None and kept["seq"] == seg["after_seq"] and kept["head_hash"] == seg["after_hash"])
+        vouched = have.get(seg["after_seq"]) == seg["after_hash"] or any(
+            obj["seq"] == seg["after_seq"] and obj["head_hash"] == seg["after_hash"] for obj in kept)
         if not vouched:
             raise Refused(f"the segment follows record {seg['after_seq']}, and no checkpoint vouches for it")
-    if kept is not None:
-        seq = kept["seq"]
-        if seq > seg["last_seq"]:
-            raise Refused("the kept checkpoint is newer than the records: records were removed")
-        if seq == seg["after_seq"]:
-            if kept["head_hash"] != seg["after_hash"]:
-                raise Refused("the kept checkpoint differs from the segment's start")
-        elif seq > seg["after_seq"]:
-            if kept["head_hash"] != {r["seq"]: r["hash"] for r in records}[seq]:
-                raise Refused("the kept checkpoint differs from the chain: it was rewritten")
-            if have and seq <= max(have) and have.get(seq) != kept["head_hash"]:
-                raise Refused("the kept checkpoint is not among the bundle's checkpoints")
     uncovered = seg["last_seq"] - covered
     if uncovered > 0:
         v.warnings.append({"kind": "uncovered_records", "detail": str(uncovered)})
-    if kept is None:
+    records_after_kept = 0
+    if newest is None:
         v.warnings.append({"kind": "no_kept_checkpoint", "detail": "no checkpoint was kept off-host"})
+    else:
+        records_after_kept = max(0, seg["last_seq"] - newest["seq"])
+        if records_after_kept > 0:
+            v.warnings.append({"kind": "after_kept_checkpoint",
+                               "detail": f"{records_after_kept} record(s) after record {newest['seq']} are "
+                                         "not covered by a kept checkpoint: a chain cut short or rewritten "
+                                         "after it by someone holding the keys would not be noticed"})
     return {
         "result": "verified" if not v.warnings else "verified_with_warnings",
         "version": manifest["version"],
@@ -1233,6 +1341,10 @@ def _verify_bundle(directory, keys_path, kept_path, dev, now, stage):
         "resolutions": len(res_lines),
         "checkpoints": len(cp_lines),
         "last_seq": seg["last_seq"],
+        "kept_checkpoint": newest["seq"] if newest is not None else None,
+        "kept_checkpoints": len(kept),
+        "records_after_kept": records_after_kept,
+        "kept_age_seconds": kept_age,
         "warnings": v.warnings,
     }
 
@@ -1682,6 +1794,8 @@ def main(argv=None):
     b.add_argument("directory")
     b.add_argument("--keys", required=True)
     b.add_argument("--expect-checkpoint")
+    b.add_argument("--kept-checkpoints", help="a folder of kept checkpoints, one .json file each")
+    b.add_argument("--max-checkpoint-age", help="e.g. 2h: the newest kept checkpoint may be at most this old")
     b.add_argument("--now", help="RFC 3339 UTC; the reference time for expired credentials")
     b.add_argument("--dev", action="store_true")
     b.add_argument("--allow-warnings", action="store_true")
@@ -1694,7 +1808,9 @@ def main(argv=None):
     try:
         if args.command == "bundle":
             now = parse_time(args.now, "--now") if args.now else None
-            report = verify_bundle(args.directory, args.keys, args.expect_checkpoint, args.dev, now)
+            max_age = parse_age(args.max_checkpoint_age) if args.max_checkpoint_age else None
+            report = verify_bundle(args.directory, args.keys, args.expect_checkpoint, args.dev, now,
+                                   kept_dir=args.kept_checkpoints, max_age=max_age)
         elif args.command == "credential":
             report = run_credential(args.vector, args.now)
         elif args.command == "jcs":

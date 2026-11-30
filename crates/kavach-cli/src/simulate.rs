@@ -356,6 +356,8 @@ fn check_evidence(project: &Project, evidence: &Path, clean: bool) -> Bundle {
         bundle: evidence,
         keys: &keys,
         expect_checkpoint: None,
+        kept_checkpoints: None,
+        max_checkpoint_age: None,
         dev: true,
         now: Utc::now(),
     }) {

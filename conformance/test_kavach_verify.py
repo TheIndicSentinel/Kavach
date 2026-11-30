@@ -5,6 +5,7 @@ Run from the repository root:  python3 -I -m unittest discover -s conformance -v
 
 import copy
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -552,6 +553,132 @@ class Credential(unittest.TestCase):
         u = bytes.fromhex("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")
         self.assertEqual(kv.x25519(k, u).hex(),
                          "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552")
+
+
+class KeptFolder(unittest.TestCase):
+    """`--kept-checkpoints DIR` (P1.11): the same cases as the Rust verifier's
+    tests on bundle-v2 (crates/kavach-evidence-cli/tests/verify.rs)."""
+
+    NOW = kv.parse_time("2026-10-02T06:30:00Z")
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.bundle = f"{BUNDLES}/bundle-v2"
+        self.keys = f"{BUNDLES}/bundle-v2.keys.json"
+        with open(f"{self.bundle}/checkpoints.jsonl", encoding="utf-8") as h:
+            self.lines = [line.rstrip("\n") for line in h if line.strip()]
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def folder(self, name, lines):
+        path = os.path.join(self.dir, name)
+        os.mkdir(path)
+        for i, line in enumerate(lines):
+            with open(os.path.join(path, f"checkpoint-{i}.json"), "w", encoding="utf-8") as h:
+                h.write(line)
+        return path
+
+    def verify(self, folder, max_age=None, now=None):
+        return kv.verify_bundle(self.bundle, self.keys, now=now or self.NOW,
+                                kept_dir=folder, max_age=max_age)
+
+    def refuse(self, folder, fragment, cls, **kw):
+        with self.assertRaises(kv.Refused) as ctx:
+            self.verify(folder, **kw)
+        self.assertIn(fragment, str(ctx.exception))
+        self.assertEqual(ctx.exception.cls, cls)
+
+    def resealed(self, line, **changes):
+        """A checkpoint with changed members and a recomputed hash. Its signature
+        no longer verifies: callers stub signature checks."""
+        obj = json.loads(line)
+        obj.update(changes)
+        payload = {k: v for k, v in obj.items() if k not in ("hash", "sig")}
+        obj["hash"] = hashlib.sha256(kv.CHECKPOINT_PREFIX + kv.jcs(payload)).hexdigest()
+        return kv.jcs(obj).decode()
+
+    def unsigned(self):
+        return mock.patch.object(kv.Verifier, "_check_sig", lambda *a, **k: None)
+
+    def test_every_checkpoint_kept(self):
+        line = self.lines
+        r = self.verify(self.folder("all", [line[2], line[0], line[1], line[1]]))
+        self.assertEqual((r["kept_checkpoint"], r["kept_checkpoints"], r["records_after_kept"]), (5, 3, 0))
+        self.assertEqual(r["kept_age_seconds"], 3525)
+        self.assertNotIn("after_kept_checkpoint", kinds(r))
+        self.assertNotIn("no_kept_checkpoint", kinds(r))
+
+    def test_records_after_the_newest_kept_one_are_reported(self):
+        r = self.verify(self.folder("older", self.lines[:2]))
+        self.assertEqual((r["kept_checkpoint"], r["records_after_kept"]), (3, 2))
+        self.assertEqual(r["kept_age_seconds"], 3565)
+        self.assertIn("after_kept_checkpoint", kinds(r))
+
+    def test_a_gap_is_refused(self):
+        self.refuse(self.folder("gap", [self.lines[0], self.lines[2]]), "do not link", "checkpoint")
+
+    def test_a_fork_is_refused(self):
+        fork = self.resealed(self.lines[1], head_hash="ee" * 32)
+        with self.unsigned():
+            self.refuse(self.folder("fork", self.lines + [fork]), "two different", "checkpoint")
+
+    def test_a_kept_checkpoint_past_the_records_means_records_were_removed(self):
+        last = json.loads(self.lines[2])
+        later = self.resealed(self.lines[2], seq=6, head_hash="ee" * 32, prev_checkpoint_hash=last["hash"])
+        with self.unsigned():
+            self.refuse(self.folder("ahead", self.lines + [later]), "records were removed", "checkpoint")
+
+    def test_a_kept_checkpoint_of_another_tenant_is_refused(self):
+        foreign = self.resealed(self.lines[2], tenant_id="other")
+        with self.unsigned():
+            self.refuse(self.folder("foreign", self.lines[:2] + [foreign]), "tenant", "checkpoint")
+
+    def test_a_maximum_age(self):
+        folder = self.folder("all", self.lines)
+        self.refuse(folder, "--max-checkpoint-age", "checkpoint", max_age=kv.parse_age("1h"),
+                    now=kv.parse_time("2026-10-02T08:00:00Z"))
+        self.verify(folder, max_age=kv.parse_age("1h"))
+        self.assertEqual(kv.parse_age("90m"), 5400)
+        for bad in ["", "h", "0m", "-1h", "1.5h", "1 h", "1w", "99999999999d"]:
+            with self.assertRaises(ValueError, msg=bad):
+                kv.parse_age(bad)
+
+    def test_the_folder_is_untrusted_input(self):
+        self.refuse(self.folder("empty", []), "holds no checkpoints", "input")
+        other = self.folder("other", self.lines[:1])
+        with open(os.path.join(other, "notes.txt"), "w") as h:
+            h.write("hello")
+        self.refuse(other, "notes.txt", "input")
+        nested = self.folder("nested", self.lines[:1])
+        os.mkdir(os.path.join(nested, "more.json"))
+        self.refuse(nested, "not a regular file", "input")
+        linked = self.folder("linked", self.lines[:1])
+        os.symlink(self.keys, os.path.join(linked, "link.json"))
+        self.refuse(linked, "not a regular file", "input")
+        big = self.folder("big", self.lines[:1])
+        with open(os.path.join(big, "big.json"), "w") as h:
+            h.write(" " * (65 * 1024))
+        self.refuse(big, "too large", "input")
+        self.refuse(self.folder("two", [self.lines[0] + "\n" + self.lines[1]]), "checkpoint-0.json", "input")
+        unknown = self.lines[0].replace("{", '{"extra":1,', 1)
+        self.refuse(self.folder("unknown", [unknown]), "checkpoint-0.json", "input")
+        self.refuse(self.bundle, "never from the bundle", "input")
+
+    def test_the_command(self):
+        folder = self.folder("older", self.lines[:2])
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            code = kv.main(["bundle", self.bundle, "--keys", self.keys, "--kept-checkpoints", folder,
+                            "--now", "2026-10-02T06:30:00Z"])
+        self.assertEqual(code, 2)
+        self.assertIn("after_kept_checkpoint", out.getvalue())
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            code = kv.main(["bundle", self.bundle, "--keys", self.keys, "--kept-checkpoints", folder,
+                            "--now", "2026-10-02T06:30:00Z", "--max-checkpoint-age", "30m"])
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out.getvalue())["class"], "checkpoint")
 
 
 if __name__ == "__main__":

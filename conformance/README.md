@@ -3,7 +3,7 @@
 `kavach_verify.py` checks Kavach evidence bundles, checkpoints and credentials against the public specifications in [`docs/specs/`](../docs/specs/). It is **not** a build of the Rust verifier: it is a second implementation, in another language, written from the specification text alone, with the Python standard library only (Ed25519, X25519 and AES-GCM are written out in the file from RFC 8032, RFC 7748 and NIST SP 800-38D). If it and the Rust tools disagree, one of them or the specification is wrong, and that is the point.
 
 ```
-python3 conformance/kavach_verify.py bundle DIR --keys KEYS.json [--expect-checkpoint FILE] [--now RFC3339] [--dev] [--allow-warnings]
+python3 conformance/kavach_verify.py bundle DIR --keys KEYS.json [--expect-checkpoint FILE] [--kept-checkpoints DIR] [--max-checkpoint-age 2h] [--now RFC3339] [--dev] [--allow-warnings]
 python3 conformance/kavach_verify.py credential VECTOR.json
 python3 conformance/kavach_verify.py mandate VECTOR.json
 python3 conformance/kavach_verify.py jcs VECTOR.json

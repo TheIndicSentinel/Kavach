@@ -41,6 +41,8 @@ fn rust(dir: &Path) -> Result<(), String> {
         bundle: dir,
         keys: &vectors().join("bundle-v2.keys.json"),
         expect_checkpoint: None,
+        kept_checkpoints: None,
+        max_checkpoint_age: None,
         dev: false,
         now: now(),
     })

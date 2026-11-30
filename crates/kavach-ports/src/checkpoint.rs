@@ -349,6 +349,26 @@ pub enum CheckpointError {
          it; checkpoint history was rewritten"
     )]
     KeptAbsent { seq: i64 },
+    #[error(
+        "kept checkpoint {seq}: the kept copies hold two different checkpoints for record {seq}; \
+         one of them is from a rewritten history"
+    )]
+    KeptFork { seq: i64 },
+    #[error(
+        "kept checkpoint {seq}: it and kept checkpoint {previous} do not link; a checkpoint \
+         between them is missing from the kept copies, or one of them is from another history"
+    )]
+    KeptGap { seq: i64, previous: i64 },
+    #[error(
+        "kept checkpoint {seq}: the newest kept checkpoint is {age_seconds} s old, more than \
+         --max-checkpoint-age allows ({max_seconds} s); newer records are not covered by a \
+         kept copy"
+    )]
+    KeptStale {
+        seq: i64,
+        age_seconds: i64,
+        max_seconds: i64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -528,6 +548,42 @@ pub fn check_kept(
         return Err(CheckpointError::KeptAbsent { seq });
     }
     Ok(())
+}
+
+/// Checks a set of checkpoints kept out of band (copied off-host one by one,
+/// read back from a folder) as one history, before any of it is compared
+/// with a chain. Returns them in `seq` order, identical copies once.
+///
+/// Each one must verify for `scope` (tenant, partition and chain). Two
+/// different checkpoints for one record are a fork, and each must link to
+/// the one before it: a gap means a checkpoint is missing from the kept
+/// copies or one of them is from another history. The oldest may follow a
+/// checkpoint that was never copied.
+pub fn check_kept_set<'a>(
+    kept: &'a [Checkpoint],
+    scope: Scope<'_>,
+    keys: &BTreeMap<String, PublicKey>,
+    dev_keys: DevKeys,
+) -> Result<Vec<&'a Checkpoint>, CheckpointError> {
+    let mut sorted: Vec<&Checkpoint> = kept.iter().collect();
+    sorted.sort_by(|a, b| (a.payload.seq, &a.hash).cmp(&(b.payload.seq, &b.hash)));
+    for checkpoint in &sorted {
+        check_one(checkpoint, scope, keys, dev_keys)?;
+    }
+    sorted.dedup_by(|later, earlier| later.hash == earlier.hash);
+    for pair in sorted.windows(2) {
+        let (previous, next) = (&pair[0].payload, &pair[1].payload);
+        if next.seq == previous.seq {
+            return Err(CheckpointError::KeptFork { seq: next.seq });
+        }
+        if next.prev_checkpoint_hash != pair[0].hash {
+            return Err(CheckpointError::KeptGap {
+                seq: next.seq,
+                previous: previous.seq,
+            });
+        }
+    }
+    Ok(sorted)
 }
 
 #[cfg(test)]
@@ -813,6 +869,76 @@ mod tests {
                 DevKeys::Refuse
             ),
             Err(CheckpointError::Hash { seq: 7 })
+        );
+    }
+
+    /// A folder of kept checkpoints (copied off-host one by one) is checked
+    /// as one history before any of it is compared with the chain: every
+    /// copy verifies for this tenant and partition, identical copies count
+    /// once, and each links to the one before it. Two different checkpoints
+    /// for one record, or a missing link, mean a history was replaced.
+    #[test]
+    fn a_kept_folder_is_checked_as_one_history() {
+        let key = key();
+        let chain = hashes(9);
+        let first = sign(&chain, 3, None, &key);
+        let second = sign(&chain, 5, Some(&first), &key);
+        let third = sign(&chain, 7, Some(&second), &key);
+        let check = |kept: &[Checkpoint]| {
+            check_kept_set(kept, SCOPE, &keys(&key), DevKeys::Refuse)
+                .map(|set| set.iter().map(|c| c.payload.seq).collect::<Vec<_>>())
+        };
+
+        // In any order, with identical copies counted once.
+        let all = [third.clone(), first.clone(), second.clone(), second.clone()];
+        assert_eq!(check(&all), Ok(vec![3, 5, 7]));
+        // The oldest kept one may follow a checkpoint that was not copied.
+        assert_eq!(check(&[second.clone(), third.clone()]), Ok(vec![5, 7]));
+        assert_eq!(check(&[]), Ok(vec![]));
+
+        // A checkpoint missing between two kept ones.
+        assert_eq!(
+            check(&[first.clone(), third.clone()]),
+            Err(CheckpointError::KeptGap {
+                seq: 7,
+                previous: 3
+            })
+        );
+        // Two different checkpoints for record 5: one of them is from a
+        // rewritten history.
+        let mut rewritten = chain.clone();
+        rewritten[4] = "ee".repeat(32);
+        let fork = sign(&rewritten, 5, Some(&first), &key);
+        assert_eq!(
+            check(&[first.clone(), second.clone(), fork]),
+            Err(CheckpointError::KeptFork { seq: 5 })
+        );
+        // Another tenant's checkpoint does not belong in this folder.
+        let foreign = sign_checkpoint(
+            Head {
+                scope: Scope {
+                    tenant_id: "u",
+                    ..SCOPE
+                },
+                seq: 9,
+                hash: &chain[8],
+            },
+            None,
+            at(9),
+            sync(),
+            &key,
+        )
+        .unwrap();
+        assert_eq!(
+            check(&[first.clone(), second.clone(), third.clone(), foreign]),
+            Err(CheckpointError::Scope { seq: 9 })
+        );
+        // Nor does one that was edited.
+        let mut edited = second.clone();
+        edited.payload.ts = at(100);
+        assert_eq!(
+            check(&[first, edited, third]),
+            Err(CheckpointError::Hash { seq: 5 })
         );
     }
 

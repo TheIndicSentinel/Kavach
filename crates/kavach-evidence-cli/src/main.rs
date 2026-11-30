@@ -87,6 +87,15 @@ enum Commands {
         /// rewritten by someone holding the keys is not noticed.
         #[arg(long)]
         expect_checkpoint: Option<PathBuf>,
+        /// A folder of kept checkpoints, one `.json` file each (as
+        /// scripts/fetch-kept-checkpoints.sh leaves it). They must form one
+        /// history; checked with --expect-checkpoint if both are given.
+        #[arg(long)]
+        kept_checkpoints: Option<PathBuf>,
+        /// Fail if the newest kept checkpoint is older than this at --at
+        /// (a whole number and s, m, h or d: 90m, 2h, 1d).
+        #[arg(long, value_parser = kavach_evidence_cli::verify::parse_age)]
+        max_checkpoint_age: Option<chrono::TimeDelta>,
         /// Accept `dev-` keys: a development stack is being verified.
         #[arg(long)]
         dev: bool,
@@ -296,6 +305,8 @@ fn verify_bundle(command: Commands) -> i32 {
         bundle,
         keys,
         expect_checkpoint,
+        kept_checkpoints,
+        max_checkpoint_age,
         dev,
         at,
         allow_warnings,
@@ -309,6 +320,8 @@ fn verify_bundle(command: Commands) -> i32 {
             bundle: &bundle,
             keys: &keys,
             expect_checkpoint: expect_checkpoint.as_deref(),
+            kept_checkpoints: kept_checkpoints.as_deref(),
+            max_checkpoint_age,
             dev,
             now: at.unwrap_or_else(chrono::Utc::now),
         }),
