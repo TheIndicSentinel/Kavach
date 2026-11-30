@@ -18,7 +18,7 @@ Exit status: `0` verified, `2` verified with warnings (the same warnings as `kav
 python3 -I -m unittest discover -s conformance -v
 ```
 
-They check that every published vector verifies with the warnings the specification lists, and that mutations are refused: a changed record, manifest or file list, wrong keys, keys inside the bundle, an unknown record kind (refused, never skipped), a revocation in a version 1 bundle, a repeated member name, a removed or repeated record, a repeated outcome, a non-integer number, and an unknown `hash_alg`. CI runs them as "Independent verifier".
+They check that every published vector verifies with the warnings the specification lists, and that mutations are refused: a changed record, manifest or file list, wrong keys, keys inside the bundle, an unknown record kind (refused, never skipped), a revocation in a version 1 bundle, a repeated member name, a removed or repeated record, a repeated outcome, a non-integer number, and an unknown `hash_alg`. CI runs them as "Independent verifier". They also check the edge-case vectors (`jcs-edge-v1`, `token-edge-v1`, `audience-v1`), which Rust and Node check too; see [`docs/CONFORMANCE.md`](../docs/CONFORMANCE.md).
 
 ## What it is not
 

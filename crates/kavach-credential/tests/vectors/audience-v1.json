@@ -1,0 +1,47 @@
+{
+  "description": "Audience cases for the credential of credential-v1.json (unchanged): its token opened by a provider that names the given audience, at that file's verify_at, with that file's keys. Each case states its expected result: accept, or reject with the reason audience. The aud claim must equal the provider's own name exactly: no case folding, trimming or prefix match. Checked by crates/kavach-credential/tests/audience_vectors.rs, conformance/test_kavach_verify.py and scripts/jose-crosscheck/edge.mjs. REMEDIATION_PLAN P1.12.",
+  "credential_vector": "credential-v1.json",
+  "cases": [
+    {
+      "name": "same-audience",
+      "audience": "mock-messaging",
+      "expect": "accept",
+      "note": "the provider the credential was issued for"
+    },
+    {
+      "name": "another-audience",
+      "audience": "another-provider",
+      "expect": "reject",
+      "reason": "audience",
+      "note": "another provider"
+    },
+    {
+      "name": "audience-differs-in-case",
+      "audience": "Mock-Messaging",
+      "expect": "reject",
+      "reason": "audience",
+      "note": "names are compared exactly"
+    },
+    {
+      "name": "audience-with-trailing-space",
+      "audience": "mock-messaging ",
+      "expect": "reject",
+      "reason": "audience",
+      "note": "names are not trimmed"
+    },
+    {
+      "name": "audience-is-a-prefix",
+      "audience": "mock",
+      "expect": "reject",
+      "reason": "audience",
+      "note": "a prefix is not a match"
+    },
+    {
+      "name": "empty-audience",
+      "audience": "",
+      "expect": "reject",
+      "reason": "audience",
+      "note": "an empty name matches nothing"
+    }
+  ]
+}

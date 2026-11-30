@@ -374,6 +374,15 @@ jobs:
         working-directory: scripts/jose-crosscheck
         run: node jcs.mjs ../../crates/kavach-ports/tests/vectors/jcs-v1.json
 
+      # The P1.12 edge cases (docs/CONFORMANCE.md): Rust and Python check the
+      # same files, so the three readers must agree with each case's result.
+      - name: Edge-case vectors (canonical JSON, mandate tokens, audience)
+        working-directory: scripts/jose-crosscheck
+        run: |
+          node edge.mjs ../../crates/kavach-ports/tests/vectors/jcs-edge-v1.json \
+            ../../crates/kavach-mandate/tests/vectors/token-edge-v1.json \
+            ../../crates/kavach-credential/tests/vectors/audience-v1.json
+
   conformance:
     name: Independent verifier (Python, standard library only)
     runs-on: ubuntu-latest

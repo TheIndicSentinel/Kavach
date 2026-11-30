@@ -640,7 +640,7 @@ Status values: `todo`, `blocked (Dn)`, `in progress`, `PR #`, `done (commit)`. T
 | P1.9 | CI hygiene, a11y required | OPS-SCHED, UX-01, L-14 | 1 | UI-4 | S | todo |
 | P1.10 | Compose hardening | L-13 | 1 | new | S | todo (band 3) |
 | P1.11 | Scheduled off-host checkpoint export | ADR-005 §13 gap, SLO E-4 | 1 | new | M | done (band 1): #291 verifier folder form; PR 2 jobs, fetch of every version, alerts, CI test (write-only credential, lock, fork, truncation) |
-| P1.12 | Reference attack demo, conformance command | discovery support | 1 | new | S–M | todo (band 2) |
+| P1.12 | Reference attack demo, conformance command | discovery support | 1 | new | S–M | in progress: conformance command and vectors (PR B), then the attack demo (PR A) |
 | P1.13 | Feature-gate out-of-scope components | scope (D12) | 1 | new | S–M each | todo (band 3; D12 approved; after P0.7) |
 | P2.1 | Async evaluate path | PERF-01 | 2 | 1.5 (lock poisoning) | M | todo; held under D11 (a) |
 | P2.2 | Benchmarks | PERF-01/02 | 2 | 2 (perf run) | M | partly on hold; held under D11 (a) |
@@ -669,3 +669,4 @@ Status values: `todo`, `blocked (Dn)`, `in progress`, `PR #`, `done (commit)`. T
 - 2026-11-30: P1.11 as built (owner decisions on #291): two jobs (export as `kavach_auditor`, create-only upload with a write-only credential), every object version fetched, `pgsty/silo` and `amazon/aws-cli` for CI, effort M; P1.11 done.
 - 2026-11-30 (later): P1.8 done, the last item of band 1. The trust-model mapping is stated once (a property holds in the vendor-managed model unless its row says otherwise; only the off-host checkpoint row needs the customer-verifiable model), not as a new column on every row. Band 2 starts with P1.12.
 - 2026-11-30 (band 1 accepted, owner): the trust model stays stated once until the first customer-enforced property exists (MVP.1/MVP.2), then becomes a column on every row. The fuzz crate is checked (format and build) in PR CI, and each scheduled workflow opens or updates an issue when it fails; every band report now lists the latest scheduled runs and their results. P1.12 starts with a brief.
+- 2026-11-30 (P1.12, part 1): conformance command, `docs/CONFORMANCE.md` and the edge-case vectors (owner decisions on the P1.12 brief: every vector states accept or reject with a reason; disagreements are findings, not verifier changes; the retired-key vector is listed as not yet covered because only bundle keys can be retired). Rust, Python and Node agree on all 25 cases, so there are no findings. The attack demo (PR A) follows.
