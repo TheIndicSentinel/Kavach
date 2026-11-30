@@ -87,6 +87,8 @@ fuzz_target!(|data: &[u8]| {
         expect_checkpoint: None,
         dev: false,
         now: now(),
+        kept_checkpoints: None,
+        max_checkpoint_age: None,
     }) else {
         return;
     };

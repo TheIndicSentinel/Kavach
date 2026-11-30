@@ -57,6 +57,8 @@ fuzz_target!(|data: &[u8]| {
         mandate_id: "m-1".into(),
         request_id: "r-1".into(),
         params: params.clone(),
+        approval_id: None,
+        execution_id: None,
     };
     let Ok(call) = registry().extract(&spec.name, request) else {
         return;
