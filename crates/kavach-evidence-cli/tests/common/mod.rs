@@ -557,3 +557,61 @@ pub fn checkpoint_of_chain(
     )
     .unwrap()
 }
+
+/// `review_action_hash` as Kavach writes it: `sha256-action-v1:` and 64
+/// lowercase hex. A fixed value here; no verifier can recompute it, since
+/// the action's parameters are never kept.
+pub const REVIEW_ACTION_HASH: &str =
+    "sha256-action-v1:4f1c2b9e7a6d5c3b0e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d";
+
+/// A human review and its approval (`bundle-v5-review`): record 1 is the
+/// call sent to human review, record 2 the approved call (allowed, with its
+/// delivered outcome), both carrying the same `review_action_hash`, and
+/// record 3 an ordinary allow without one.
+pub fn review_records() -> Vec<AgentDecisionRecord> {
+    let key = evidence_key();
+    let mut prev = GENESIS.to_string();
+    let steps = [
+        (Decision::HumanReview, Decision::HumanReview),
+        (Decision::HumanReview, Decision::Pass),
+        (Decision::Pass, Decision::Pass),
+    ];
+    steps
+        .into_iter()
+        .zip(1..)
+        .map(|((policy, returned), seq)| {
+            let mut draft = payload(seq, &prev, returned);
+            draft.action = "propose_plan".into();
+            draft.params_mac = Some("mac:9a8b7c6d5e4f3021".into());
+            draft.policy_decision = policy;
+            if policy == Decision::HumanReview {
+                draft.request_id = "kat-review-1".into();
+                draft.review_action_hash = Some(REVIEW_ACTION_HASH.into());
+                draft.signals = vec!["escalated".into(), "waiver-ceiling".into()];
+            }
+            let record = seal(draft, &key).unwrap();
+            prev.clone_from(&record.hash);
+            record
+        })
+        .collect()
+}
+
+/// The approved call (record 2) and record 3 were both delivered.
+pub fn review_outcomes(records: &[AgentDecisionRecord]) -> Vec<OutcomeRecord> {
+    let key = evidence_key();
+    records[1..]
+        .iter()
+        .map(|record| {
+            sign_outcome(
+                TENANT,
+                record.payload.credential_id.as_deref().unwrap(),
+                &record.hash,
+                Outcome::Delivered,
+                "provider_202",
+                record.payload.ts + Duration::seconds(2),
+                &key,
+            )
+            .unwrap()
+        })
+        .collect()
+}

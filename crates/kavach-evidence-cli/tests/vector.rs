@@ -141,6 +141,45 @@ fn write_v5_chain(out: &Path, chain: &[ChainRecord]) {
         .unwrap();
 }
 
+/// The human-review run (`bundle-v5-review`): decisions carrying
+/// `review_action_hash`, the approved call's outcome and one checkpoint.
+fn write_v5_review(out: &Path) {
+    use kavach_ports::agent_evidence::ChainEntry as _;
+    let decisions = review_records();
+    let chain: Vec<ChainRecord> = decisions
+        .iter()
+        .cloned()
+        .map(ChainRecord::Decision)
+        .collect();
+    let mut writer = BundleWriter::create(out, SCOPE, SegmentStart::GENESIS).unwrap();
+    for record in &chain {
+        writer.record(record).unwrap();
+    }
+    for outcome in review_outcomes(&decisions) {
+        writer.outcome(&outcome).unwrap();
+    }
+    let last = chain.last().unwrap();
+    let checkpoint = sign_checkpoint(
+        Head {
+            scope: SCOPE,
+            seq: last.seq(),
+            hash: last.hash(),
+        },
+        None,
+        last.ts() + chrono::Duration::seconds(5),
+        TimeSync {
+            status: "synced".into(),
+            max_error_ms: Some(12),
+        },
+        &checkpoint_key(),
+    )
+    .unwrap();
+    writer.checkpoint(&checkpoint).unwrap();
+    writer
+        .finish(exported_at(), exporter(), Some(&export_key()))
+        .unwrap();
+}
+
 fn model_chain_with_mismatched_outcome_link() -> Vec<ChainRecord> {
     use kavach_ports::chain_record::{seal_model_outcome, ModelOutcomeDraft, ModelOutcomeStatus};
 
@@ -184,6 +223,14 @@ fn generate_v5() {
     let bundle = vectors().join("bundle-v5");
     let _ = fs::remove_dir_all(&bundle);
     write_v5(&bundle);
+}
+
+#[test]
+#[ignore = "regenerates the checked-in vector; run only on a deliberate format change"]
+fn generate_v5_review() {
+    let bundle = vectors().join("bundle-v5-review");
+    let _ = fs::remove_dir_all(&bundle);
+    write_v5_review(&bundle);
 }
 
 #[test]
@@ -258,6 +305,79 @@ fn the_writer_reproduces_the_checked_in_model_bundle_byte_for_byte() {
         );
     }
     fs::remove_dir_all(&out).unwrap();
+}
+
+/// REMEDIATION_PLAN P1.14: the human-review vector is what the writer
+/// produces, and it verifies with no warning. `review_action_hash` is part
+/// of each record's hash, so changing it breaks the chain.
+#[test]
+fn the_human_review_bundle_is_reproduced_and_verifies() {
+    let out = scratch("vector-review");
+    write_v5_review(&out);
+    for name in [
+        MANIFEST_FILE,
+        RECORDS_FILE,
+        OUTCOMES_FILE,
+        CHECKPOINTS_FILE,
+        RESOLUTIONS_FILE,
+    ] {
+        assert_eq!(
+            fs::read(out.join(name)).unwrap(),
+            fs::read(vectors().join("bundle-v5-review").join(name)).unwrap(),
+            "{name}: the bundle format changed (see the module docs)"
+        );
+    }
+    fs::remove_dir_all(&out).unwrap();
+
+    let vector = vectors().join("bundle-v5-review");
+    let records: Vec<Value> = json_lines(&vector.join(RECORDS_FILE));
+    let with_hash: Vec<_> = records
+        .iter()
+        .filter(|r| r["review_action_hash"] == REVIEW_ACTION_HASH)
+        .map(|r| (r["policy_decision"].clone(), r["returned_decision"].clone()))
+        .collect();
+    assert_eq!(
+        with_hash,
+        [
+            (json!("HUMAN_REVIEW"), json!("HUMAN_REVIEW")),
+            (json!("HUMAN_REVIEW"), json!("PASS"))
+        ]
+    );
+    assert!(records[2].get("review_action_hash").is_none());
+
+    let report = verify_dir(&vector).expect("the human-review bundle verifies");
+    assert_eq!(
+        (report.records, report.outcomes, report.last_seq),
+        (3, 2, 3)
+    );
+    assert_eq!(report.outcome_missing.count, 0);
+    assert_eq!(report.outcome_unknown.count, 0);
+    assert_eq!(report.uncovered_records, 0);
+
+    let tampered = scratch("vector-review-tampered");
+    fs::create_dir_all(&tampered).unwrap();
+    for name in [
+        MANIFEST_FILE,
+        RECORDS_FILE,
+        OUTCOMES_FILE,
+        CHECKPOINTS_FILE,
+        RESOLUTIONS_FILE,
+    ] {
+        fs::copy(vector.join(name), tampered.join(name)).unwrap();
+    }
+    let text = fs::read_to_string(vector.join(RECORDS_FILE)).unwrap();
+    let changed = text.replacen(
+        REVIEW_ACTION_HASH,
+        &REVIEW_ACTION_HASH.replace("4f1c", "4f1d"),
+        1,
+    );
+    assert_ne!(text, changed);
+    fs::write(tampered.join(RECORDS_FILE), changed).unwrap();
+    assert!(
+        verify_dir(&tampered).is_err(),
+        "a changed review_action_hash must not verify"
+    );
+    fs::remove_dir_all(&tampered).unwrap();
 }
 
 /// What a verifier does, from the checked-in files and the operator's keys
