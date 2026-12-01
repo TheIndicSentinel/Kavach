@@ -25,7 +25,14 @@
 #   OIDC test double          :9400 asks on each sign-in who to sign in as
 #   mock delivery provider    :8443 (inbox :8444)
 # State (bundle, keys, logs, pids) is in .demo/ at the repository root,
-# owner-only. Evidence goes to Postgres.
+# owner-only. Evidence goes to Postgres. Each run generates new keys there,
+# including the key that encrypts human-review snapshots; none is committed.
+#
+# Human review (scripts/attack-demo.sh step 3): the bundle's two service
+# principals, dev-operator and dev-approver, are the bootstrap superadmins,
+# and they grant demo-approver the approver role (one proposes, the other
+# approves). Approving needs a fresh step-up; the test identity provider
+# stands in for the authenticator and returns the asked-for ACR.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -44,12 +51,14 @@ PROVIDER_INSPECT_PORT=8444
 ORIGIN="http://127.0.0.1:$API_PORT"
 IDP="http://127.0.0.1:$IDP_PORT"
 SUBJECT="ref:borrower:B-9382"
+# The ACR the console asks the identity provider for at step-up.
+STEP_UP_ACR="urn:kavach:demo:step-up"
 
 # One user per Cedar group (crates/kavach-auth/policies/kavach.cedar):
 # sub, group, what the policy lets the group do.
 USERS=(
   "demo-admin|admins|every proposal, stop and read"
-  "demo-approver|change-approvers|approves or rejects change requests"
+  "demo-approver|change-approvers|approves change requests and, with the approver role, human reviews"
   "demo-operator|operators|evaluates; reads governance"
   "demo-viewer|viewers|reads governance and health"
 )
@@ -204,6 +213,34 @@ agent_call() {
   fi
 }
 
+# Prints the value of a top-level string member of a JSON reply.
+json_field() {
+  printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p"
+}
+
+# The approver role for demo-approver (ADR-019): dev-operator proposes the
+# grant, dev-approver (the second bootstrap superadmin) approves it.
+grant_approver() {
+  local reply status id digest
+  reply=$(curl -sS -w '\n%{http_code}' \
+    -H "authorization: Bearer $(cat "$STATE/bundle/operator.jwt")" \
+    -H 'content-type: application/json' \
+    --data "{\"kind\":\"grant_role\",\"params\":{\"role\":\"approver\",\"subject\":{\"kind\":\"principal\",\"issuer\":\"$IDP\",\"value\":\"demo-approver\"}},\"reason\":\"demo.sh: human review\"}" \
+    "$ORIGIN/v1/change-requests")
+  status=${reply##*$'\n'}
+  reply=${reply%$'\n'*}
+  [[ "$status" == 201 ]] || fail "seeding: proposing the approver role answered $status"
+  id=$(json_field "$reply" id)
+  digest=$(json_field "$reply" change_digest)
+  [[ -n "$id" && -n "$digest" ]] || fail "seeding: the approver-role proposal has no id or digest"
+  status=$(curl -sS -o /dev/null -w '%{http_code}' \
+    -H "authorization: Bearer $(cat "$STATE/bundle/approver.jwt")" \
+    -H 'content-type: application/json' \
+    --data "{\"change_digest\":\"$digest\"}" \
+    "$ORIGIN/v1/change-requests/$id/approve")
+  [[ "$status" == 200 ]] || fail "seeding: approving the approver role answered $status"
+}
+
 # As the e2e seed (console/e2e/realSetup.ts): issue a mandate, call under
 # it, with a forged mandate and as another agent, revoke it, call again.
 seed() {
@@ -221,6 +258,7 @@ seed() {
   agent_call translation-agent "$mandate" demo-other-agent
   sor_event evt-demo-paid --revoke loan.paid >/dev/null
   agent_call collections-agent "$mandate" demo-after-revocation
+  grant_approver
 }
 
 cmd_start() {
@@ -278,6 +316,13 @@ cmd_start() {
   done
   echo "$users]}" >"$STATE/users.json"
 
+  # A new key for human-review snapshots on every run: 32 random bytes as
+  # hex, owner-only (kavach-api refuses a key file others can read).
+  (
+    umask 077
+    od -An -tx1 -N32 /dev/urandom | tr -d ' \n' >"$STATE/review-snapshot.key"
+  )
+
   "$BIN/kavach-dev" generate --out "$STATE/bundle" --kavach-mount "$STATE/bundle/kavach" \
     --provider-endpoint "https://localhost:$PROVIDER_PORT" \
     --provider-host localhost --provider-host 127.0.0.1 --database-host localhost \
@@ -317,11 +362,14 @@ cmd_start() {
       --cedar-entities crates/kavach-auth/policies/entities.example.json \
       --insecure-dev --allow-relaxed --oidc-jwks-file "$STATE/jwks.json" \
       --console-client-id kavach-console --console-client-secret-file "$STATE/console.secret" \
-      --console-redirect-uri "$ORIGIN/auth/callback"
+      --console-redirect-uri "$ORIGIN/auth/callback" \
+      --console-step-up-acr "$STEP_UP_ACR" \
+      --review-snapshot-key-file "$STATE/review-snapshot.key" \
+      --bootstrap-superadmins "$IDP#dev-operator,$IDP#dev-approver"
   )
   wait_for kavach-api "$ORIGIN/auth/config" "$STATE/pids/kavach-api.pid" 180
 
-  say "Seeding: a mandate, agent calls under it, its revocation..."
+  say "Seeding: a mandate, agent calls under it, its revocation, the approver role..."
   seed
   trap - EXIT
 

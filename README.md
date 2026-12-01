@@ -59,6 +59,28 @@ scripts/demo.sh stop   # stops everything and drops its schema
 
 Open the URL it prints (`http://127.0.0.1:8080/`, the console that kavach-api serves), choose Sign in, and pick a user. The sign-in goes through a local test identity provider.
 
+### See it in 5 minutes
+
+With `scripts/demo.sh` running, walk through nine attacks on it:
+
+```bash
+scripts/attack-demo.sh
+```
+
+Each step prints the request, Kavach's decision and the evidence record, and checks the result. A step that does not get the expected result stops the run.
+
+1. A legitimate reminder under a mandate. Between 08:00 and 19:00 IST it is delivered. Outside those hours the policy refuses all contact, and the step checks that refusal instead.
+2. An agent that does not hold the mandate proposes an over-ceiling plan. Kavach blocks it rather than sending it to human review, where an approval could stand in for the permit it lacks.
+3. A human review, approved in the console after a fresh step-up. The approval releases exactly the action approved, and nothing else.
+4. The same call sent twice. The second answer is the stored one, and nothing is sent again. A changed call under the same request id is refused.
+5. A stale record version at the lender's system. **Not built yet**, and the script says so.
+6. The loan is paid. The mandate is revoked, and the next call is blocked.
+7. An event naming another tenant. It is refused.
+8. A call straight to the provider, around Kavach. The provider refuses it without a Kavach credential. Whether an agent can reach the provider at all is a network question; CI checks it in the job "Network isolation (compose)".
+9. An auditor exports the evidence and verifies it offline against a kept checkpoint, with the Rust verifier and the independent Python one. The script reports one open finding here (see the plan's P1.14).
+
+CI runs it on every code pull request and weekly.
+
 Full local setup (Postgres tests, the console, policy proofs, disk use): **[docs/DEVELOPING.md](docs/DEVELOPING.md)**.
 
 ## Documentation

@@ -5,7 +5,9 @@ name: Acceptance gate
 # memory and Postgres), the gateway end-to-end tests and `kavach attack`
 # against a real dev stack (the same catalog over HTTP) and `kavach demo` 20 times, weekly
 # and on demand (run it before tagging a release). Not a required PR check
-# (too slow per PR); a failure here is a flake to fix.
+# (too slow per PR); a failure here is a flake to fix. The second job runs
+# scripts/demo.sh and scripts/attack-demo.sh once, from a fresh clone, as a
+# person would (REMEDIATION_PLAN P1.12; also on every code PR, in ci.yml).
 on:
   schedule:
     - cron: "30 21 * * 0" # Sundays 03:00 IST (weekly: flake detection, on demand for a security-path PR)
@@ -79,9 +81,63 @@ jobs:
           done
           echo "$RUNS consecutive clean runs"
 
+  attack-demo:
+    name: Attack walkthrough on the demo stack (scripts/attack-demo.sh)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: kavach
+          POSTGRES_PASSWORD: kavach-ci
+          POSTGRES_DB: kavach_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U kavach -d kavach_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust (pinned)
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-10-01)
+        with:
+          toolchain: "1.98.0"
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: console/package-lock.json
+
+      # Same as ci.yml: a fresh clone of this commit, the stack against the
+      # Postgres service in a schema of its own, dropped again at the end.
+      - name: demo.sh and attack-demo.sh from a fresh clone
+        env:
+          KAVACH_DEMO_DATABASE_URL: postgres://kavach:kavach-ci@localhost:5432/kavach_test
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          command -v psql pg_isready
+          clone="$RUNNER_TEMP/kavach-demo-clone"
+          git clone -q --no-local "$GITHUB_WORKSPACE" "$clone"
+          git -C "$clone" checkout -q --detach "$(git rev-parse HEAD)"
+          trap '"$clone/scripts/demo.sh" stop' EXIT
+          "$clone/scripts/demo.sh"
+          "$clone/scripts/attack-demo.sh"
+
   # A failed scheduled run opens or updates an issue (scheduled-failure.yml).
   report-failure:
-    needs: [repeat]
+    needs: [repeat, attack-demo]
     if: failure() && github.event_name == 'schedule'
     permissions:
       contents: read

@@ -63,6 +63,11 @@ enum Command {
         /// mandate issued for that loan.
         #[arg(long)]
         revoke: Option<String>,
+        /// DEVELOPMENT ONLY, for the attack demo: put this tenant in the
+        /// revoking event while still signing it with the key registered
+        /// for the default tenant. Kavach must refuse it. Needs --revoke.
+        #[arg(long, requires = "revoke")]
+        tenant: Option<String>,
     },
     /// Sign and post this bundle's synthetic consent and contact preferences
     /// to the development stack's persistent authority-update route.
@@ -101,6 +106,41 @@ enum Command {
     },
 }
 
+/// The signed event `sor-event` posts: an assignment, a revoking event, or,
+/// with `tenant`, a revoking event naming that tenant but signed with the
+/// default tenant's registered key (the attack demo's cross-tenant step).
+async fn sor_event_token(
+    bundle: &Path,
+    event_id: &str,
+    subject_ref: &str,
+    agent: &str,
+    revoke: Option<&str>,
+    tenant: Option<&str>,
+) -> Result<String, String> {
+    let now = Utc::now();
+    match (revoke, tenant) {
+        (Some(event_type), Some(tenant)) => {
+            if !kavach_devkit::REVOKING_EVENTS.contains(&event_type) {
+                return Err(format!("{event_type} is not a revoking event"));
+            }
+            let spec = kavach_devkit::AttackEvent {
+                event_id: event_id.into(),
+                event_type: event_type.into(),
+                tenant_id: tenant.into(),
+                subject_ref: subject_ref.into(),
+                occurred_at: now,
+                forged: false,
+                other_tenants_key: false,
+            };
+            kavach_devkit::attack_event(bundle, &spec).await
+        }
+        (Some(event_type), None) => {
+            kavach_devkit::revoking_event(bundle, event_id, subject_ref, event_type, now).await
+        }
+        (None, _) => kavach_devkit::sor_event(bundle, event_id, subject_ref, agent, now).await,
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match Cli::parse().command {
@@ -137,23 +177,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             subject_ref,
             agent,
             revoke,
+            tenant,
         } => {
-            let now = chrono::Utc::now();
-            let event = match revoke {
-                Some(event_type) => {
-                    kavach_devkit::revoking_event(
-                        &bundle,
-                        &event_id,
-                        &subject_ref,
-                        &event_type,
-                        now,
-                    )
-                    .await?
-                }
-                None => {
-                    kavach_devkit::sor_event(&bundle, &event_id, &subject_ref, &agent, now).await?
-                }
-            };
+            let event = sor_event_token(
+                &bundle,
+                &event_id,
+                &subject_ref,
+                &agent,
+                revoke.as_deref(),
+                tenant.as_deref(),
+            )
+            .await?;
             let response = reqwest::Client::new()
                 .post(&url)
                 .json(&serde_json::json!({ "event": event }))
@@ -265,4 +299,70 @@ async fn seed_authority_updates(
     }
     println!("seeded {posted} synthetic consent and preference authority updates");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+
+    /// `--tenant` only goes with `--revoke`, and the event it builds names
+    /// that tenant while signed with the registered (default tenant's) key.
+    #[tokio::test]
+    async fn tenant_names_another_tenant_and_needs_revoke() {
+        let base = [
+            "kavach-dev",
+            "sor-event",
+            "--bundle",
+            "b",
+            "--url",
+            "u",
+            "--event-id",
+            "e",
+        ];
+        let alone = Cli::try_parse_from(base.iter().copied().chain(["--tenant", "other-tenant"]));
+        assert!(alone.is_err(), "--tenant without --revoke must be refused");
+        let with = Cli::try_parse_from(base.iter().copied().chain([
+            "--revoke",
+            "loan.paid",
+            "--tenant",
+            "other-tenant",
+        ]));
+        assert!(with.is_ok());
+
+        let out = std::env::temp_dir().join(format!("kavach-dev-tenant-{}", std::process::id()));
+        kavach_devkit::generate(&kavach_devkit::Options {
+            out: out.clone(),
+            kavach_mount: "/etc/kavach".into(),
+            provider_endpoint: "https://localhost:8443".into(),
+            provider_hosts: vec!["localhost".into()],
+            database_hosts: vec!["localhost".into()],
+            token_hours: 1,
+            issuer: kavach_devkit::ISSUER.into(),
+        })
+        .await
+        .unwrap();
+        let token = sor_event_token(
+            &out,
+            "x-1",
+            kavach_devkit::SUBJECT,
+            "collections-agent",
+            Some("loan.paid"),
+            Some("other-tenant"),
+        )
+        .await
+        .unwrap();
+        let mut parts = token.split('.');
+        let header: serde_json::Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts.next().unwrap()).unwrap())
+                .unwrap();
+        let event: serde_json::Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts.next().unwrap()).unwrap())
+                .unwrap();
+        assert_eq!(event["tenant_id"], "other-tenant");
+        assert_eq!(event["event_type"], "loan.paid");
+        assert_eq!(header["kid"], kavach_devkit::SOR_KID);
+        std::fs::remove_dir_all(out).unwrap();
+    }
 }
