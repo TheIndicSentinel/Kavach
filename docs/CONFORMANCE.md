@@ -43,6 +43,17 @@ Every token in `token-edge-v1` is genuinely signed, so only the rule a case name
 
 To check that the tests catch a wrong result, each reader was run locally against copies of the files with one reject case flipped to accept. Every reader failed on the flipped case.
 
+## Human-review evidence vector
+
+`crates/kavach-evidence-cli/tests/vectors/bundle-v5-review/` (REMEDIATION_PLAN P1.14; `docs/specs/evidence-bundle.md` §4.3 and §10.2) holds a HUMAN_REVIEW record, the approved call that follows it and an ordinary PASS, with their outcomes and a checkpoint. The first two carry `review_action_hash`; the third does not.
+
+| Expected | Rust (`tests/vector.rs`) | Python (`conformance/test_kavach_verify.py`) | Node (`scripts/jose-crosscheck/review.mjs`) |
+|---|---|---|---|
+| accept: every record's hash, link and signature verify, with no `outcome_missing` or `outcome_unknown` finding | agree | agree | agree (hash, link and signature; Node does not check outcomes) |
+| reject: the same bundle with one `review_action_hash` changed | agree | agree | agree |
+
+The older bundle vectors (`bundle-v1` to `bundle-v5`) are unchanged.
+
 ## Not yet covered
 
 - **A token signed by a retired key.** Only evidence-bundle keys can be retired: they have a validity window (`KeyValidity` in `kavach-ports/src/bundle_verify.rs`, and `Key` in `conformance/kavach_verify.py`), and the Rust evidence verifier tests it (`crates/kavach-evidence-cli/tests/verify.rs`); no vector or Python test covers it yet. Mandate tokens and credentials have no retirement. `previous_mandate_keys` only lists keys that are still accepted for verification. This vector waits until token-key retirement exists.

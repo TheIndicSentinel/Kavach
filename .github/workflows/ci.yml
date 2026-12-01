@@ -386,6 +386,14 @@ jobs:
             ../../crates/kavach-mandate/tests/vectors/token-edge-v1.json \
             ../../crates/kavach-credential/tests/vectors/audience-v1.json
 
+      # P1.14: the human-review bundle (review_action_hash), the third reader
+      # after Rust and Python.
+      - name: Human-review evidence vector (record hash, chain, signature)
+        working-directory: scripts/jose-crosscheck
+        run: |
+          node review.mjs ../../crates/kavach-evidence-cli/tests/vectors/bundle-v5-review \
+            ../../crates/kavach-evidence-cli/tests/vectors/bundle-v2.keys.json
+
   conformance:
     name: Independent verifier (Python, standard library only)
     runs-on: ubuntu-latest

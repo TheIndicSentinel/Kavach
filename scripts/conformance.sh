@@ -62,7 +62,9 @@ node_crosscheck() (
     node jcs.mjs ../../crates/kavach-ports/tests/vectors/jcs-v1.json &&
     node edge.mjs ../../crates/kavach-ports/tests/vectors/jcs-edge-v1.json \
       ../../crates/kavach-mandate/tests/vectors/token-edge-v1.json \
-      ../../crates/kavach-credential/tests/vectors/audience-v1.json
+      ../../crates/kavach-credential/tests/vectors/audience-v1.json &&
+    node review.mjs ../../crates/kavach-evidence-cli/tests/vectors/bundle-v5-review \
+      ../../crates/kavach-evidence-cli/tests/vectors/bundle-v2.keys.json
 )
 
 run "Golden vectors (Rust)" golden_vectors
