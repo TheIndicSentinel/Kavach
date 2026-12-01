@@ -156,6 +156,29 @@ class ModelEvidence(unittest.TestCase):
         r = kv.verify_bundle(f"{BUNDLES}/bundle-v5", f"{BUNDLES}/bundle-v2.keys.json", now=NOW)
         self.assertEqual((r["version"], r["records"], r["last_seq"]), (5, 2, 2))
 
+    def test_bundle_v5_review_verifies_with_review_action_hash(self):
+        # docs/specs/evidence-bundle.md 4.3 and 10.2 (REMEDIATION_PLAN P1.14).
+        r = kv.verify_bundle(f"{BUNDLES}/bundle-v5-review", f"{BUNDLES}/bundle-v2.keys.json", now=NOW)
+        self.assertEqual((r["version"], r["records"], r["last_seq"]), (5, 3, 3))
+        self.assertEqual([w for w in r["warnings"] if w["kind"].startswith("outcome_")], [])
+
+    def test_bundle_v5_review_refuses_a_changed_review_action_hash(self):
+        directory = tempfile.mkdtemp()
+        bundle = os.path.join(directory, "bundle")
+        shutil.copytree(f"{BUNDLES}/bundle-v5-review", bundle)
+        path = os.path.join(bundle, "records.jsonl")
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        changed = text.replace("sha256-action-v1:4f1c", "sha256-action-v1:4f1d", 1)
+        self.assertNotEqual(text, changed)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(changed)
+        try:
+            with self.assertRaises(kv.Refused):
+                kv.verify_bundle(bundle, f"{BUNDLES}/bundle-v2.keys.json", now=NOW)
+        finally:
+            shutil.rmtree(directory)
+
     def test_bundle_v4_refuses_version_5_model_record_kinds(self):
         with open(f"{BUNDLES}/bundle-v5/manifest.json", encoding="utf-8") as handle:
             manifest = json.load(handle)

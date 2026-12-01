@@ -528,7 +528,10 @@ RECORD_MEMBERS = {
     "agent_decision": {"actor", "chain", "mandate_id", "purpose", "consent_refs", "action",
                        "request_id", "subject_pseudonym", "params_mac", "policy_versions",
                        "signals", "pre_commit_decision", "policy_decision", "returned_decision",
-                       "obligations", "credential_id", "credential_expires_at", "send_by", "ts"},
+                       "obligations", "credential_id", "credential_expires_at", "send_by", "ts",
+                       # Optional (spec 4.3): present on HUMAN_REVIEW records written
+                       # from 2026-11-17; hashed, not interpreted.
+                       "review_action_hash"},
     "mandate_revocation": {"source_system", "event_id", "event_type", "event_digest",
                            "event_sha256", "record_pseudonym", "occurred_at", "revoked",
                            "revoked_at", "recorded_at"},
