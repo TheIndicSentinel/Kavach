@@ -103,6 +103,8 @@ An agent's request and the decision on it. Members besides §4.1 (all are part o
 
 Other members (`actor`, `chain`, `mandate_id`, `purpose`, `consent_refs`, `action`, `request_id`, `subject_pseudonym`, `params_mac`, `policy_versions`, `signals`, `pre_commit_decision`, `policy_decision`, `obligations`, `send_by`) describe the decision (ADR-005 §4). A verifier hashes them and need not interpret them.
 
+One member is **optional**: `review_action_hash`, a string. Kavach writes it on a record whose `policy_decision` is `HUMAN_REVIEW`: both on the call sent to human review and on the approved call that follows it. It is a digest of the exact action under review, of the form `sha256-action-v1:` followed by 64 lowercase hex, and it binds a reviewer's approval to that action and nothing else. The action's parameters are never kept, so no verifier can recompute it. It is absent from records written before it was introduced (2026-11-17), from every record whose `policy_decision` is not `HUMAN_REVIEW`, and from a review Kavach could not bind to its action (that record's `returned_decision` is `BLOCK`, with the signal `review_action_binding_unavailable`). When present it is part of the hash like every other member. A verifier MUST accept a record with or without it, and need not interpret it. (REMEDIATION_PLAN P1.14; vector `bundle-v5-review`, §10.)
+
 ### 4.4 `mandate_revocation`
 
 Mandates revoked by a system-of-record event (ADR-012 §7).
@@ -404,6 +406,8 @@ Refusal vectors for version 4, each a bundle (or a line) that MUST fail, for the
 ### 10.2 Version 5 vector
 
 `crates/kavach-evidence-cli/tests/vectors/bundle-v5` contains a signed `model_invocation` followed by a signed linked `model_outcome`, plus a checkpoint covering the segment. Both Rust and independent Python verifiers MUST accept it. They MUST refuse its model record kinds under bundle version 4, and refuse an outcome whose invocation hash does not match an earlier invocation in the same segment.
+
+`crates/kavach-evidence-cli/tests/vectors/bundle-v5-review` (version 5) holds a human review: record 1 is the call sent to review (`policy_decision` and `returned_decision` `HUMAN_REVIEW`), record 2 the approved call (`policy_decision` `HUMAN_REVIEW`, `returned_decision` `PASS`), both with the same `review_action_hash` (§4.3), and record 3 an allow without it; records 2 and 3 have `delivered` outcomes, and one checkpoint covers all three. Every verifier MUST accept it without an `outcome_missing` or `outcome_unknown` finding, and MUST refuse it when the `review_action_hash` of a record is changed (its hash no longer matches).
 
 ### 10.3 Failure classes
 
