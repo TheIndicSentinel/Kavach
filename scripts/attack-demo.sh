@@ -425,22 +425,12 @@ ok "Rust verifier (kavach-evidence verify-bundle): verified, and it matches the 
 grep -q '^NOT PROTECTED' "$WORK/verify-rust.txt" &&
   line "" "(the warnings above name only step 3's approved proposals, which send nothing: finding P1.15)"
 
-# The Python verifier is written from docs/specs/ alone. The spec does not
-# yet define review_action_hash, which every HUMAN_REVIEW record carries
-# (finding, P1.14), so it refuses this export: say so. Any other result
-# but a verification fails the step.
-status=0
+# The Python verifier is written from docs/specs/ alone, which defines
+# review_action_hash since P1.14: anything but a verification fails the step.
 python3 -I "$ROOT/conformance/kavach_verify.py" bundle "$WORK/evidence" --keys "$KEYS" \
-  --expect-checkpoint "$KEPT" --dev --allow-warnings >"$WORK/verify-python.txt" 2>&1 || status=$?
-if [[ $status -eq 0 ]]; then
-  ok "Python verifier (conformance/kavach_verify.py, written from the spec alone): verified"
-elif grep -q "members its kind does not define: \['review_action_hash'\]" "$WORK/verify-python.txt"; then
-  line "finding:" "the Python verifier refuses the export: $(jv "$(cat "$WORK/verify-python.txt")" reason)"
-  line "" "docs/specs/ does not yet define review_action_hash, which Kavach writes on every HUMAN_REVIEW record (plan item P1.14). Not counted as a pass."
-  PY_GAP=1
-else
+  --expect-checkpoint "$KEPT" --dev --allow-warnings >"$WORK/verify-python.txt" 2>&1 ||
   fail "step 9: the Python verifier did not verify the export: $(cat "$WORK/verify-python.txt")"
-fi
+ok "Python verifier (conformance/kavach_verify.py, written from the spec alone): verified"
 for record in "$SEND_RECORD" "$REVIEW_RECORD"; do
   grep -rqs -- "$record" "$WORK/evidence" || fail "step 9: record $record is not in the export"
 done
@@ -448,5 +438,4 @@ line "" "the export holds the records of steps 1 and 3"
 
 say ""
 say "All steps ran: 8 checked, 1 not yet built (step 5)."
-[[ -z "${PY_GAP:-}" ]] || say "Open finding: the Python verifier refuses the export (P1.14); the Rust verifier verified it."
 say "Evidence, kept checkpoint and verifier reports: .demo/attack-demo/"
