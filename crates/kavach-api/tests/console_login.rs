@@ -1774,10 +1774,11 @@ async fn d17_live_step_up_decision_and_approved_agent_execution(
         approved_record.payload.returned_decision,
         kavach_domain::Decision::Pass
     );
-    assert_eq!(
-        approved_record.payload.credential_id.as_deref(),
-        Some(release.single_use_credential_id.as_str())
-    );
+    // A proposal sends nothing, so its approved record carries no
+    // credential (P1.15); the durable release keeps its one-use id.
+    assert!(!release.single_use_credential_id.is_empty());
+    assert_eq!(approved_record.payload.credential_id, None);
+    assert_eq!(approved_record.payload.credential_expires_at, None);
 
     let (status, replay) = agent_fixture::send(
         contract::agent_router(h.state.clone()),

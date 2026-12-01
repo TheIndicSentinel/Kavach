@@ -295,6 +295,7 @@ tool_call collections-agent propose_plan "$(plan "$MANDATE" "$PLAN_ID" 3500 "$AP
 expect_status 200 "step 3, the approved action"
 decision
 expect_field decision PASS "step 3, the approved action"
+APPROVED_RECORD=$(jv "$BODY" record_id)
 ok "allowed: the approval was still unused, and covers exactly this action"
 line "request:" "the same request_id and approval, waiver changed to 3400 bps"
 tool_call collections-agent propose_plan "$(plan "$MANDATE" "$PLAN_ID" 3400 "$APPROVAL_ID" "$EXECUTION_ID")"
@@ -390,48 +391,18 @@ line "kept:" "the newest checkpoint, in .demo/attack-demo/kept-checkpoint.json (
 line "export:" ".demo/attack-demo/evidence, signed with the auditor's own key dev-export-1"
 line "note:" "a development export: it reads as the database owner over plain TCP (a production export reads as the read-only kavach_auditor role over verified TLS)"
 
-# The verifier's warnings (exit 2 without --allow-warnings) must all be the
-# known one: an approved propose_plan holds a single-use credential, but a
-# proposal sends nothing, so no outcome ever follows it (finding, P1.15).
-# Any other warning fails the step.
 "$BIN/kavach-evidence" verify-bundle "$WORK/evidence" --keys "$KEYS" \
-  --expect-checkpoint "$KEPT" --dev --allow-warnings >"$WORK/verify-rust.txt" 2>&1 ||
+  --expect-checkpoint "$KEPT" --dev >"$WORK/verify-rust.txt" 2>&1 ||
   fail "step 9: the Rust verifier did not verify the export: $(cat "$WORK/verify-rust.txt")"
 grep -q '^  kept checkpoint: matches at record' "$WORK/verify-rust.txt" ||
   fail "step 9: the export does not match the kept checkpoint: $(cat "$WORK/verify-rust.txt")"
-python3 -I - "$WORK/verify-rust.txt" "$WORK/evidence/records.jsonl" <<'PY' ||
-import json, re, sys
-report = open(sys.argv[1]).read().splitlines()
-proposals = set()
-for text in open(sys.argv[2]):
-    record = json.loads(text)
-    if record.get("action") == "propose_plan" and record.get("credential_id"):
-        proposals.add(record["credential_id"])
-known = ("allowed action(s) have no recorded outcome", "outcome(s) are recorded as unknown")
-inside = False
-for text in report:
-    if text.startswith("NOT PROTECTED"):
-        inside = True
-    elif inside and text.startswith("  - "):
-        ids = set(re.findall(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", text))
-        if not any(k in text for k in known) or not ids or not ids <= proposals:
-            sys.exit("not an approved proposal: " + text.strip())
-        print("   warning:  " + text[4:])
-    elif inside:
-        inside = False
-PY
-  fail "step 9: the Rust verifier warned about something else: $(cat "$WORK/verify-rust.txt")"
 ok "Rust verifier (kavach-evidence verify-bundle): verified, and it matches the kept checkpoint"
-grep -q '^NOT PROTECTED' "$WORK/verify-rust.txt" &&
-  line "" "(the warnings above name only step 3's approved proposals, which send nothing: finding P1.15)"
 
-# The Python verifier is written from docs/specs/ alone, which defines
-# review_action_hash since P1.14: anything but a verification fails the step.
 python3 -I "$ROOT/conformance/kavach_verify.py" bundle "$WORK/evidence" --keys "$KEYS" \
-  --expect-checkpoint "$KEPT" --dev --allow-warnings >"$WORK/verify-python.txt" 2>&1 ||
+  --expect-checkpoint "$KEPT" --dev >"$WORK/verify-python.txt" 2>&1 ||
   fail "step 9: the Python verifier did not verify the export: $(cat "$WORK/verify-python.txt")"
 ok "Python verifier (conformance/kavach_verify.py, written from the spec alone): verified"
-for record in "$SEND_RECORD" "$REVIEW_RECORD"; do
+for record in "$SEND_RECORD" "$REVIEW_RECORD" "$APPROVED_RECORD"; do
   grep -rqs -- "$record" "$WORK/evidence" || fail "step 9: record $record is not in the export"
 done
 line "" "the export holds the records of steps 1 and 3"

@@ -309,7 +309,17 @@ impl<S: AgentEvidenceStore> Run<S> {
                 let _ = writeln!(
                     seen,
                     "{tenant} stuck {name} {:?}",
-                    class(self.store.stuck_allows(&tenant, after, before, limit).await)
+                    class(
+                        self.store
+                            .stuck_allows(
+                                &tenant,
+                                kavach_ports::agent_evidence::StuckAllowFilter::default(),
+                                after,
+                                before,
+                                limit
+                            )
+                            .await
+                    )
                 );
             }
         }

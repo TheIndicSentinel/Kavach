@@ -328,6 +328,35 @@ impl ToolRegistry {
         self.tools.values().find(|t| t.action == action)
     }
 
+    /// Whether an allow of `action` sends nothing (P1.15): it is registered,
+    /// and every tool registered for it is a proposal. This is the server's
+    /// own classification, from this registry only, never from anything the
+    /// agent sends. An action with any other tool, or none, is treated as one
+    /// that sends: it gets a credential, and the reconciler looks for its
+    /// outcome.
+    pub fn sends_nothing(&self, action: &str) -> bool {
+        let mut tools = self
+            .tools
+            .values()
+            .filter(|t| t.action == action)
+            .peekable();
+        tools.peek().is_some() && tools.all(|t| t.trust == Trust::Proposal)
+    }
+
+    /// The registered actions that send nothing ([`Self::sends_nothing`]),
+    /// sorted and distinct: what the outcome reconciler leaves out.
+    pub fn actions_that_send_nothing(&self) -> Vec<String> {
+        let mut actions: Vec<String> = self
+            .tools
+            .values()
+            .map(|t| t.action.clone())
+            .filter(|a| self.sends_nothing(a))
+            .collect();
+        actions.sort();
+        actions.dedup();
+        actions
+    }
+
     /// Every tool, in name order.
     pub fn tools(&self) -> impl Iterator<Item = &ToolSpec> {
         self.tools.values()
@@ -861,6 +890,21 @@ mod tests {
             r.providers().into_iter().collect::<Vec<_>>(),
             vec!["mock-messaging", "mock-voice"]
         );
+    }
+
+    #[test]
+    fn only_exclusively_proposal_actions_send_nothing() {
+        let mut registry = registry();
+        assert!(registry.sends_nothing("propose_plan"));
+        assert!(!registry.sends_nothing("unregistered"));
+        let mut sending = registry.tool("send_reminder").unwrap().clone();
+        sending.action = "propose_plan".into();
+        registry.tools.insert(sending.name.clone(), sending);
+        assert!(!registry.sends_nothing("propose_plan"));
+        assert!(!registry
+            .actions_that_send_nothing()
+            .iter()
+            .any(|action| action == "propose_plan"));
     }
 
     #[test]

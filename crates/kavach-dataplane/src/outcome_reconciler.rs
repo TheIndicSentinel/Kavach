@@ -139,6 +139,11 @@ fn delay_after(asked: u32) -> Duration {
 /// an `unknown` outcome: never delivered or not delivered, because nobody
 /// knows. The status question then does what it does for any unknown, and a
 /// retry of the call stops being "in flight".
+///
+/// Exclude proposals evidenced under the current registry digest. Older
+/// registry versions stay eligible for recovery because their tool
+/// classification is unavailable here. Report missing credentials in a
+/// separately bounded query so they cannot occupy the recovery batch.
 async fn recover_stuck_allows<V, S>(
     core: &AuthorizeCore<V, S>,
     now: DateTime<Utc>,
@@ -147,10 +152,45 @@ async fn recover_stuck_allows<V, S>(
     V: MandateVerifier,
     S: AgentEvidenceStore + AgentStateStore,
 {
+    let proposal_actions = core.tools().actions_that_send_nothing();
+    let registry_digest = core.tools().digest();
+    let filter = kavach_ports::agent_evidence::StuckAllowFilter {
+        proposal_actions: &proposal_actions,
+        registry_digest: Some(registry_digest),
+        missing_credential: false,
+    };
+    match core
+        .store()
+        .stuck_allows(
+            core.tenant_id(),
+            kavach_ports::agent_evidence::StuckAllowFilter {
+                missing_credential: true,
+                ..filter
+            },
+            now - STUCK_OUTCOME_LOOKBACK,
+            now - STUCK_OUTCOME_WINDOW,
+            RECOVER_BATCH,
+        )
+        .await
+    {
+        Ok(faults) => {
+            for record in faults {
+                report.problems.push(format!(
+                    "an allow of {} (seq {}) has no credential, so no outcome can be recorded for it",
+                    record.payload.action, record.payload.seq
+                ));
+            }
+        }
+        Err(err) => report.problems.push(format!(
+            "checking for allows without credentials: {}",
+            err.message
+        )),
+    }
     let stuck = match core
         .store()
         .stuck_allows(
             core.tenant_id(),
+            filter,
             now - STUCK_OUTCOME_LOOKBACK,
             now - STUCK_OUTCOME_WINDOW,
             RECOVER_BATCH,
@@ -183,6 +223,7 @@ async fn recover_stuck_allows<V, S>(
         .store()
         .stuck_allows(
             core.tenant_id(),
+            filter,
             DateTime::UNIX_EPOCH,
             now - STUCK_OUTCOME_LOOKBACK,
             BEYOND_LOOKBACK_CAP,

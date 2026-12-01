@@ -630,17 +630,18 @@ impl AgentEvidenceStore for EvidenceBackend {
     async fn stuck_allows(
         &self,
         tenant_id: &str,
+        filter: kavach_ports::agent_evidence::StuckAllowFilter<'_>,
         decided_after: chrono::DateTime<chrono::Utc>,
         decided_before: chrono::DateTime<chrono::Utc>,
         limit: u32,
     ) -> Result<Vec<AgentDecisionRecord>, PortError> {
         match self {
             Self::Memory(s) => {
-                s.stuck_allows(tenant_id, decided_after, decided_before, limit)
+                s.stuck_allows(tenant_id, filter, decided_after, decided_before, limit)
                     .await
             }
             Self::Postgres(s) => {
-                s.stuck_allows(tenant_id, decided_after, decided_before, limit)
+                s.stuck_allows(tenant_id, filter, decided_after, decided_before, limit)
                     .await
             }
         }

@@ -303,6 +303,7 @@ impl MemoryAgentEvidenceStore {
     fn stuck_allows_sync(
         &self,
         tenant_id: &str,
+        filter: kavach_ports::agent_evidence::StuckAllowFilter<'_>,
         decided_after: DateTime<Utc>,
         decided_before: DateTime<Utc>,
         limit: u32,
@@ -316,7 +317,13 @@ impl MemoryAgentEvidenceStore {
                     && r.is_allow()
                     && r.payload.ts > decided_after
                     && r.payload.ts < decided_before
-                    && r.payload.credential_id.as_ref().is_some_and(|c| {
+                    && r.payload.credential_id.is_none() == filter.missing_credential
+                    && !(filter.registry_digest.is_some()
+                        && r.payload.policy_versions.tools.as_deref() == filter.registry_digest
+                        && filter.proposal_actions.contains(&r.payload.action))
+                    // An allow with no credential can have no outcome: it is
+                    // listed, so that the caller sees it (P1.15).
+                    && r.payload.credential_id.as_ref().is_none_or(|c| {
                         !state
                             .outcomes
                             .contains_key(&(tenant_id.to_string(), c.clone()))
@@ -727,11 +734,12 @@ impl AgentEvidenceStore for MemoryAgentEvidenceStore {
     fn stuck_allows(
         &self,
         tenant_id: &str,
+        filter: kavach_ports::agent_evidence::StuckAllowFilter<'_>,
         decided_after: DateTime<Utc>,
         decided_before: DateTime<Utc>,
         limit: u32,
     ) -> impl Future<Output = Result<Vec<AgentDecisionRecord>, PortError>> + Send {
-        ready(self.stuck_allows_sync(tenant_id, decided_after, decided_before, limit))
+        ready(self.stuck_allows_sync(tenant_id, filter, decided_after, decided_before, limit))
     }
 
     fn resolution_summary(

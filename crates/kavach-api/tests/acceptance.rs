@@ -402,19 +402,11 @@ async fn scenario06_partial_large_waiver_needs_human_review(store: Store) {
         .as_str()
         .expect("approved record id");
     assert_ne!(approved_record_id, review_record_id);
-    let records = gw
-        .state
-        .dataplane()
-        .unwrap()
-        .core()
-        .store()
-        .records("default", 0)
+    let store = gw.state.dataplane().unwrap().core().store();
+    let approved_record = store
+        .record("default", approved_record_id)
         .await
-        .expect("agent evidence records");
-    let approved_record = records
-        .into_iter()
-        .filter_map(kavach_ports::chain_record::ChainRecord::into_decision)
-        .find(|record| record.payload.record_id == approved_record_id)
+        .unwrap()
         .expect("approved signed record");
     assert_eq!(
         approved_record.payload.policy_decision,
@@ -428,10 +420,10 @@ async fn scenario06_partial_large_waiver_needs_human_review(store: Store) {
         approved_record.payload.review_action_hash.as_deref(),
         Some(snapshot.action_hash.as_str())
     );
-    assert_eq!(
-        approved_record.payload.credential_id.as_deref(),
-        Some(credential_id)
-    );
+    // A proposal sends nothing, so its approved record carries no
+    // credential (P1.15); the release keeps its one-use id.
+    assert_eq!(approved_record.payload.credential_id, None);
+    assert_eq!(approved_record.payload.credential_expires_at, None);
 
     let (status, retried) = gw.call("propose_plan", approved_call.clone()).await;
     assert_eq!(status, StatusCode::OK, "{retried}");
@@ -445,6 +437,16 @@ async fn scenario06_partial_large_waiver_needs_human_review(store: Store) {
     let (status, reply) = gw.call("propose_plan", plan("s6-5", 500)).await;
     assert_eq!(status, StatusCode::OK, "{reply}");
     assert_eq!(decision(&reply), "PASS", "{reply}");
+    assert_eq!(reply["outcome_recorded"], false);
+    let ordinary_id = reply["record_id"].as_str().unwrap();
+    let ordinary = store
+        .record("default", ordinary_id)
+        .await
+        .unwrap()
+        .expect("ordinary proposal decision");
+    assert_eq!(ordinary.payload.credential_id, None);
+    assert_eq!(ordinary.payload.credential_expires_at, None);
+    assert!(gw.provider.inbox().is_empty());
 }
 
 /// Scenario 7 (partial): A translation sub-agent with a delegated read-only mandate
@@ -600,7 +602,10 @@ async fn export_from_memory(gw: &Gw, work: &std::path::Path, bundle: &std::path:
         .filter_map(kavach_ports::agent_evidence::ChainEntry::as_decision)
         .filter(|r| r.is_allow())
     {
-        let id = record.payload.credential_id.as_deref().unwrap();
+        let Some(id) = record.payload.credential_id.as_deref() else {
+            assert!(core.tools().sends_nothing(&record.payload.action));
+            continue;
+        };
         let outcome = core
             .outcome(id)
             .await
@@ -650,7 +655,7 @@ fn changes_to_the_bundle_are_caught(request: &VerifyRequest<'_>, bundle: &std::p
 
 /// Scenario 10: The evidence of a full run is exported as a bundle and
 /// verified offline with only public keys the operator supplies: a signed
-/// manifest, an unbroken signed chain, a valid outcome for every allow, a
+/// manifest, an unbroken signed chain, a valid outcome for every send, a
 /// checkpoint over the head that matches the one kept off-host, and
 /// nothing left unprotected. On Postgres the export is the real command's,
 /// as the read-only auditor role. Any change to the bundle is caught.
@@ -665,6 +670,18 @@ async fn scenario10_a_full_run_verifies_offline_from_public_keys(store: Store) {
     let mut other = reminder(&gw.mandate, "s10-c");
     other["params"]["subject_ref"] = json!("ref:borrower:B-5511");
     gw.call("send_reminder", other).await; // a recorded BLOCK
+    let (status, proposal) = gw
+        .call(
+            "propose_plan",
+            json!({
+                "mandate_id": gw.mandate, "request_id": "s10-proposal",
+                "params": { "subject_ref": SUBJECT, "waiver_bps": 500 }
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{proposal}");
+    assert_eq!(decision(&proposal), "PASS", "{proposal}");
+    assert_eq!(proposal["outcome_recorded"], false);
     at(&gw, 20, 0, 0);
     gw.remind("s10-late").await; // a recorded BLOCK
 
@@ -677,14 +694,14 @@ async fn scenario10_a_full_run_verifies_offline_from_public_keys(store: Store) {
     dataplane.checkpointer().tick(seen).await;
     let due = seen + std::time::Duration::from_secs(61);
     let written = dataplane.checkpointer().tick(due).await.tick;
-    assert_eq!(written, kavach_dataplane::Tick::Written { seq: 4 });
+    assert_eq!(written, kavach_dataplane::Tick::Written { seq: 5 });
     let store_ref = dataplane.core().store().clone();
     let kept_checkpoint = store_ref
         .latest(SCENARIO_SCOPE)
         .await
         .unwrap()
         .expect("a checkpoint");
-    assert_eq!(kept_checkpoint.payload.seq, 4);
+    assert_eq!(kept_checkpoint.payload.seq, 5);
 
     // What the auditor holds: an export key, the public keys, the kept
     // checkpoint. None of it comes from the bundle.
@@ -725,11 +742,11 @@ async fn scenario10_a_full_run_verifies_offline_from_public_keys(store: Store) {
     };
     let report = verify_dir(&request).expect("the bundle verifies");
     assert_eq!(
-        report.records, 4,
-        "two deliveries and two refusals, no duplicate for the replay"
+        report.records, 5,
+        "two deliveries, two refusals, one proposal and no replay duplicate"
     );
     assert_eq!((report.outcomes, report.checkpoints), (2, 1));
-    assert_eq!(report.kept_checkpoint, Some(4));
+    assert_eq!(report.kept_checkpoint, Some(5));
     assert_eq!(report.not_protected(), [], "nothing is left unprotected");
     let verdict = Verdict {
         result: Ok(report),

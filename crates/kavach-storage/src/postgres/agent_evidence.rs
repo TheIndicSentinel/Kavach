@@ -882,16 +882,21 @@ impl AgentEvidenceStore for PostgresAgentEvidenceStore {
     async fn stuck_allows(
         &self,
         tenant_id: &str,
+        filter: kavach_ports::agent_evidence::StuckAllowFilter<'_>,
         decided_after: DateTime<Utc>,
         decided_before: DateTime<Utc>,
         limit: u32,
     ) -> Result<Vec<AgentDecisionRecord>, PortError> {
-        // The record's own time is in its payload; an allow is PASS or ALERT
-        // with a credential. Anti-join on the outcomes' primary key.
+        // The record's own time is in its payload; an allow is PASS or ALERT.
+        // Match the recorded registry digest before excluding proposals.
+        // The credential predicate keeps fault reporting out of recovery.
         let rows = sqlx::query(
             "SELECT d.payload, d.hash, d.sig FROM agent_decisions d \
-            WHERE d.tenant_id = $1 AND d.credential_id IS NOT NULL \
+            WHERE d.tenant_id = $1 \
               AND d.returned_decision IN ('PASS', 'ALERT') \
+              AND (d.credential_id IS NULL) = $7 \
+              AND NOT COALESCE((d.payload->'policy_versions'->>'tools') = $6 \
+                  AND (d.payload->>'action') = ANY($5), false) \
               AND (d.payload->>'ts')::timestamptz > $2 \
               AND (d.payload->>'ts')::timestamptz < $3 \
               AND NOT EXISTS ( \
@@ -903,6 +908,9 @@ impl AgentEvidenceStore for PostgresAgentEvidenceStore {
         .bind(decided_after)
         .bind(decided_before)
         .bind(i64::from(limit))
+        .bind(filter.proposal_actions)
+        .bind(filter.registry_digest)
+        .bind(filter.missing_credential)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| unavailable(&e))?;

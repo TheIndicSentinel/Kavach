@@ -1407,9 +1407,13 @@ impl<V: MandateVerifier, S: AgentEvidenceStore + AgentStateStore> AuthorizeCore<
                 .unwrap_or_else(|| call.request_id.clone()),
             draft,
             contact,
-            // Unguessable; the credential is minted with this `jti`.
-            credential_id: credential_id
-                .map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned),
+            // Unguessable; the credential is minted with this `jti`. An
+            // action that sends nothing (a proposal, by this server's tool
+            // registry, never by the request) gets none, released or not
+            // (P1.15).
+            credential_id: (!self.tools.sends_nothing(action.name())).then(|| {
+                credential_id.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned)
+            }),
             credential_ttl: self.config.credential_ttl,
             max_clock_error_ms: self.config.max_clock_error_ms,
         }

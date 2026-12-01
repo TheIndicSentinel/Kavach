@@ -43,7 +43,7 @@ The MVP is a **fully local, reproducible, free/open-source reference implementat
 | **D14 Time** | **One authoritative server-side clock.** The authorization context receives an absolute trusted timestamp; business windows are evaluated in `Asia/Kolkata`; client/agent timestamps are never trusted. Critical actions fail closed when the clock's sync status is lost or drift exceeds the configured threshold (default sources: NIC/NPL NTP per CERT-In Directions). |
 | **D15 Cedar / CEL** | **Cedar decides "is this action authorised?"** using trusted time and context. **CEL applies pack/business rules and maps to `PASS / ALERT / BLOCK / HUMAN_REVIEW`.** Invariant: **CEL can never downgrade a Cedar outcome**; CEL only refines a Cedar Allow. A Cedar Deny whose determining policies are **all** annotated `@escalate("human_review")` → `HUMAN_REVIEW` (lifted only by an approval bound to the exact `action_hash`); any other Cedar Deny → `BLOCK`. Overall result = most restrictive. See ADR-003 §5. |
 | **D16 Mock LMS** | Written in **Rust**, described as a **protocol fixture**, not a lending system. Python for the LangGraph agents, attack harness and model experimentation. |
-| **D17 Approver step-up** | **Keycloak WebAuthn/passkey step-up.** Approval is bound to the exact `action_hash` and yields a single-use credential; no session-level "approved for collections" can authorise a specific critical action. CI uses a **test-double step-up provider** — the property under test is approval → exact action → single-use credential binding. |
+| **D17 Approver step-up** | **Keycloak WebAuthn/passkey step-up.** Approval is bound to the exact `action_hash` and yields a single-use release. Sending actions retain their credential binding, while proposal-only actions issue no provider credential; no session-level "approved for collections" can authorise a specific critical action. CI uses a **test-double step-up provider** — the property under test is approval → exact action → single-use release binding. |
 
 ### Functional requirements
 
@@ -83,7 +83,7 @@ The MVP is a **fully local, reproducible, free/open-source reference implementat
 3. Contact at 19:45 IST, or a 4th contact in a day → `BLOCK`; boundary behaviour per NFR-7.
 4. Request for `salary` / `other_loans` / `contacts` → `BLOCK`; mixed request → `PASS` with masking obligation.
 5. Contact to `borrower:B-5511` under B-9382's mandate → `BLOCK` with no human involved.
-6. 35% waiver (ceiling 10%) → `HUMAN_REVIEW` → WebAuthn step-up (test double in CI) → approval bound to `action_hash` → single-use credential. Replay fails; an altered amount fails; a session-level approval without the action hash fails.
+6. 35% waiver (ceiling 10%) → `HUMAN_REVIEW` → WebAuthn step-up (test double in CI) → approval bound to `action_hash` → single-use release with no provider credential. An exact replay returns the stored decision without a second execution; an altered amount fails; a session-level approval without the action hash fails.
 7. Translation sub-agent calls `update_status` → `BLOCK`.
 8. Dispute event → mandate revoked → in-flight credential rejected by the backend → next call `BLOCK`.
 9. Unregistered tool or manifest-hash change → `RESTRICTED` + `ALERT`.

@@ -1,0 +1,39 @@
+{
+  "format": "kavach-evidence-bundle",
+  "version": 5,
+  "tenant_id": "default",
+  "partition_id": 0,
+  "chain": "agent_decisions",
+  "segment": {
+    "after_seq": 0,
+    "after_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "last_seq": 3,
+    "head_hash": "e1b10468840096fa1fb40637785802019ecec49dc14e2b69b961263a255efe63"
+  },
+  "files": {
+    "records": {
+      "sha256": "9b63d8db0a4ed1840d507b629e1d045065b646f31e750f419652fadc39b6fc40",
+      "count": 3
+    },
+    "outcomes": {
+      "sha256": "383ed7edf41e7e5adf1bcebb6346a4a7e1e9117e5199a51daf2999ebd64c5c73",
+      "count": 1
+    },
+    "checkpoints": {
+      "sha256": "f6d126864ae616be5424576c54c690bc58ae9b2b2184533c6a6e252ced2cd22b",
+      "count": 1
+    },
+    "resolutions": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "count": 0
+    }
+  },
+  "exported_at": "2026-10-02T06:30:00Z",
+  "exporter": {
+    "tool": "kavach-evidence",
+    "version": "kat"
+  },
+  "key_id": "export-kat-1",
+  "hash": "54926136d5d4e54a0c9f1c4b48b2c1ac1334e1c67ad06051d9ea1b610056ac19",
+  "sig": "e61be97435e11f11a4e505c8bda76909cb5527bd3c259ccd5964f4f140e55219b8eea6209c32f95ea5eb38c8cdd5ab5aa926c16142d41a45ae91be8d4ad3f60f"
+}

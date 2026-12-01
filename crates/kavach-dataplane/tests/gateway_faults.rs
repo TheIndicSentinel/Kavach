@@ -107,6 +107,7 @@ impl ReferenceResolver for Resolver {
 
 #[derive(Default)]
 struct Broker {
+    calls: AtomicUsize,
     fail: Mutex<Option<ErrorClass>>,
 }
 
@@ -115,6 +116,7 @@ impl CredentialBroker for Broker {
         &self,
         request: &CredentialRequest<'_>,
     ) -> impl Future<Output = Result<IssuedCredential, PortError>> + Send {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         std::future::ready(match *self.fail.lock().unwrap() {
             Some(class) => Err(PortError {
                 class,
@@ -334,6 +336,15 @@ impl World {
         mandate: &str,
         request_id: &str,
     ) -> Result<kavach_dataplane::gateway::GatewayReply, GatewayError> {
+        self.call_tool("send_reminder", request(mandate, request_id))
+            .await
+    }
+
+    async fn call_tool(
+        &self,
+        tool: &str,
+        request: ToolRequest,
+    ) -> Result<kavach_dataplane::gateway::GatewayReply, GatewayError> {
         let deps = GatewayDeps {
             core: &self.core,
             resolver: &self.resolver,
@@ -345,13 +356,7 @@ impl World {
             task_tainted: false,
             observer: &self.observer,
         };
-        execute(
-            &deps,
-            &agent(),
-            "send_reminder",
-            request(mandate, request_id),
-        )
-        .await
+        execute(&deps, &agent(), tool, request).await
     }
 
     fn gate_fails_from(&self, n: u32, class: ErrorClass) {
@@ -713,6 +718,35 @@ async fn check_case(case: &Case) {
     assert_eq!(w.sends(), sends, "{}: sends after retries", case.name);
 }
 
+#[tokio::test]
+async fn a_proposal_never_reaches_the_provider_or_outcome_recovery() {
+    let w = world();
+    let mandate = w.mandate().await;
+    let mut proposal = request(&mandate, "proposal");
+    proposal.params = serde_json::json!({
+        "subject_ref": SUBJECT,
+        "waiver_bps": 500,
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+
+    let reply = w.call_tool("propose_plan", proposal).await.unwrap();
+    assert_eq!(reply.decision, Decision::Pass);
+    assert!(!reply.outcome_recorded);
+    assert_eq!(w.resolver.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(w.broker.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(w.sends(), 0);
+
+    w.advance(Duration::minutes(10));
+    let report = w.reconcile(None).await;
+    assert_eq!((report.recovered, report.beyond_lookback), (0, 0));
+    assert!(
+        report.problems.is_empty() && report.error.is_none(),
+        "{report:?}"
+    );
+}
+
 /// The evidence commit fails: there is no decision and nothing is sent; the
 /// agent's retry, once the store is back, is a first call (the failed one
 /// left nothing behind) and sends exactly once.
@@ -850,6 +884,7 @@ async fn a_second_replica_recovering_the_same_allow_loses_cleanly() {
         .store()
         .stuck_allows(
             TENANT,
+            kavach_ports::agent_evidence::StuckAllowFilter::default(),
             now - Duration::days(7),
             now - Duration::minutes(5),
             100,

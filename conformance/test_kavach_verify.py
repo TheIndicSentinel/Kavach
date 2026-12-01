@@ -162,6 +162,13 @@ class ModelEvidence(unittest.TestCase):
         self.assertEqual((r["version"], r["records"], r["last_seq"]), (5, 3, 3))
         self.assertEqual([w for w in r["warnings"] if w["kind"].startswith("outcome_")], [])
 
+    def test_bundle_v5_approved_proposal_verifies_cleanly(self):
+        bundle = f"{BUNDLES}/bundle-v5-proposal"
+        r = kv.verify_bundle(bundle, f"{BUNDLES}/bundle-v2.keys.json",
+                             kept_path=f"{bundle}/checkpoints.jsonl", now=NOW)
+        self.assertEqual((r["version"], r["records"], r["last_seq"]), (5, 3, 3))
+        self.assertEqual(r["warnings"], [])
+
     def test_bundle_v5_review_refuses_a_changed_review_action_hash(self):
         directory = tempfile.mkdtemp()
         bundle = os.path.join(directory, "bundle")
