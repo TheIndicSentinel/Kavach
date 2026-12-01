@@ -77,7 +77,7 @@ Each step prints the request, Kavach's decision and the evidence record, and che
 6. The loan is paid. The mandate is revoked, and the next call is blocked.
 7. An event naming another tenant. It is refused.
 8. A call straight to the provider, around Kavach. The provider refuses it without a Kavach credential. Whether an agent can reach the provider at all is a network question; CI checks it in the job "Network isolation (compose)".
-9. An auditor exports the evidence and verifies it offline against a kept checkpoint, with the Rust verifier and the independent Python one. The script reports one open finding here (see the plan's P1.14).
+9. An auditor exports the evidence and verifies it offline against a kept checkpoint, with the Rust verifier and the independent Python one.
 
 CI runs it on every code pull request and weekly.
 

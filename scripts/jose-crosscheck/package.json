@@ -1,7 +1,7 @@
 {
   "name": "kavach-jose-crosscheck",
   "private": true,
-  "description": "Independent checks with other implementations: the checked-in Kavach credential vector decrypts and verifies with jose (ADR-006 D12), and the JCS vectors canonicalise identically with canonicalize (RFC 8785), and the P1.12 edge-case vectors get their expected result (edge.mjs, docs/CONFORMANCE.md).",
+  "description": "Independent checks with other implementations: the checked-in Kavach credential vector decrypts and verifies with jose (ADR-006 D12), and the JCS vectors canonicalise identically with canonicalize (RFC 8785), and the P1.12 edge-case vectors get their expected result (edge.mjs, docs/CONFORMANCE.md), and the human-review evidence vector's records hash, chain and verify (review.mjs, P1.14).",
   "type": "module",
   "license": "Apache-2.0",
   "dependencies": {
