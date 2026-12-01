@@ -213,9 +213,9 @@ step "1. A legitimate reminder under a mandate"
 # A loan.paid closes the loan to assignments that occurred up to 30 s after
 # it (a margin for clock skew between the lender's system and Kavach). The
 # seed of scripts/demo.sh, and step 6 of an earlier run, recorded one: wait
-# out the margin.
+# out the margin. A refused event's id stays used, so each try has its own.
 for attempt in $(seq 1 10); do
-  BODY=$(sor_event "attack-demo-assign-$RUN" 2>&1) && break
+  BODY=$(sor_event "attack-demo-assign-$RUN-$attempt" 2>&1) && break
   [[ "$BODY" == *"at or before a revocation"* && $attempt -lt 10 ]] ||
     fail "step 1: the assignment event was refused: $BODY"
   ((attempt > 1)) || line "" "waiting out the 30 s margin after the loan's last revocation..."
@@ -377,10 +377,12 @@ line "" "waiting for a checkpoint that covers this run's records (Kavach writes 
 for attempt in $(seq 1 30); do
   rm -rf "$WORK/evidence"
   evidence checkpoints --latest >"$KEPT"
-  [[ -s "$KEPT" ]] || fail "step 9: Kavach has stored no checkpoint yet"
-  evidence export --out "$WORK/evidence" --key-dir "$STATE/bundle/auditor" --key-id dev-export-1 \
-    >/dev/null 2>"$WORK/export.txt" || fail "step 9: the export failed: $(cat "$WORK/export.txt")"
-  grep -q 'newer than the last checkpoint' "$WORK/export.txt" || break
+  if [[ -s "$KEPT" ]]; then
+    # A fresh stack (as in CI) has no checkpoint until its first interval.
+    evidence export --out "$WORK/evidence" --key-dir "$STATE/bundle/auditor" --key-id dev-export-1 \
+      >/dev/null 2>"$WORK/export.txt" || fail "step 9: the export failed: $(cat "$WORK/export.txt")"
+    grep -q 'newer than the last checkpoint' "$WORK/export.txt" || break
+  fi
   [[ $attempt -lt 30 ]] || fail "step 9: no checkpoint covered this run's records after 150 s"
   sleep 5
 done
