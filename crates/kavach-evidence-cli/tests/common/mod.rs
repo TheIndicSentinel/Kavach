@@ -569,6 +569,10 @@ pub const REVIEW_ACTION_HASH: &str =
 /// delivered outcome), both carrying the same `review_action_hash`, and
 /// record 3 an ordinary allow without one.
 pub fn review_records() -> Vec<AgentDecisionRecord> {
+    review_records_with_proposal(false)
+}
+
+pub fn review_records_with_proposal(proposal: bool) -> Vec<AgentDecisionRecord> {
     let key = evidence_key();
     let mut prev = GENESIS.to_string();
     let steps = [
@@ -584,6 +588,12 @@ pub fn review_records() -> Vec<AgentDecisionRecord> {
             draft.action = "propose_plan".into();
             draft.params_mac = Some("mac:9a8b7c6d5e4f3021".into());
             draft.policy_decision = policy;
+            if proposal && seq == 2 {
+                draft.credential_id = None;
+                draft.credential_expires_at = None;
+            } else if proposal && seq == 3 {
+                draft.action = "send_reminder".into();
+            }
             if policy == Decision::HumanReview {
                 draft.request_id = "kat-review-1".into();
                 draft.review_action_hash = Some(REVIEW_ACTION_HASH.into());
@@ -601,6 +611,7 @@ pub fn review_outcomes(records: &[AgentDecisionRecord]) -> Vec<OutcomeRecord> {
     let key = evidence_key();
     records[1..]
         .iter()
+        .filter(|record| record.payload.credential_id.is_some())
         .map(|record| {
             sign_outcome(
                 TENANT,

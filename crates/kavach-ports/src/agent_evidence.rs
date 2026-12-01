@@ -35,6 +35,14 @@ pub const OUTCOME_SIG_PREFIX: &[u8] = b"kavach-agent-outcome-sig-v1:";
 pub const OUTCOME_SIG_PREFIX_V2: &[u8] = b"kavach-agent-outcome-sig-v2:";
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
+/// Selects one bounded recovery stream and the registry used to identify proposals.
+#[derive(Clone, Copy, Default)]
+pub struct StuckAllowFilter<'a> {
+    pub proposal_actions: &'a [String],
+    pub registry_digest: Option<&'a str>,
+    pub missing_credential: bool,
+}
+
 /// Who acted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Actor {
@@ -325,8 +333,11 @@ pub struct CommitRequest {
     pub draft: AgentDecisionPayload,
     /// Present for contact actions: reserve a slot on allow.
     pub contact: Option<ContactReservation>,
-    /// Pre-allocated `jti`, kept only if the final decision allows.
-    pub credential_id: String,
+    /// Pre-allocated `jti`, kept only if the final decision allows. `None`
+    /// for an action that sends nothing (a proposal, P1.15): its allow is
+    /// recorded with no credential. The caller decides this from the server's
+    /// own tool registry, never from the request.
+    pub credential_id: Option<String>,
     pub credential_ttl: chrono::Duration,
     /// Maximum clock error accepted at commit.
     pub max_clock_error_ms: u64,
@@ -620,15 +631,18 @@ pub trait AgentEvidenceStore: Send + Sync {
         limit: u32,
     ) -> impl Future<Output = Result<Vec<UnknownOutcomeReview>, PortError>> + Send;
 
-    /// Allowed decisions of the tenant that have a credential and **no
-    /// outcome row**, decided after `decided_after` and before
-    /// `decided_before` (by the record's own time), oldest first, at most
-    /// `limit`. An allow whose outcome could not be written is found here
-    /// once it is old enough that no live call can still be about to write it
-    /// (ADR-017, F7).
+    /// Allowed decisions of the tenant with **no outcome row**, decided after
+    /// `decided_after` and before `decided_before` (by the record's own
+    /// time), oldest first, at most `limit`. An allow whose outcome could not
+    /// be written is found here once it is old enough that no live call can
+    /// still be about to write it (ADR-017, F7).
+    ///
+    /// Excludes proposal actions evidenced under the supplied registry digest.
+    /// Missing credentials are queried separately from recoverable sends.
     fn stuck_allows(
         &self,
         tenant_id: &str,
+        filter: StuckAllowFilter<'_>,
         decided_after: DateTime<Utc>,
         decided_before: DateTime<Utc>,
         limit: u32,
@@ -771,14 +785,15 @@ pub fn complete_payload(
     if let Some(reason) = reason {
         payload.signals.push(reason.to_string());
     }
-    if is_allow(final_decision) {
-        payload.credential_id = Some(request.credential_id.clone());
+    if let (true, Some(credential_id)) = (is_allow(final_decision), &request.credential_id) {
+        payload.credential_id = Some(credential_id.clone());
         payload.credential_expires_at = Some(now.utc + request.credential_ttl);
         if let (Some(exp), Some(by)) = (payload.credential_expires_at, payload.send_by) {
             payload.credential_expires_at = Some(exp.min(by));
         }
     } else {
-        // A converted allow never carries a credential that was not issued.
+        // A converted allow never carries a credential that was not issued,
+        // and an allow of an action that sends nothing has none (P1.15).
         payload.credential_id = None;
         payload.credential_expires_at = None;
     }

@@ -490,7 +490,7 @@ async fn a_clash_on_another_key_is_an_error_not_a_retry() {
     // A different request that reuses r-1's credential id.
     let mut second = request("clash", "r-2", 3);
     second.draft.send_by = None;
-    second.credential_id = "cred-r-1".into();
+    second.credential_id = Some("cred-r-1".into());
     let err = store
         .commit(second, &clock, &signer)
         .await

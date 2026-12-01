@@ -81,6 +81,7 @@ impl AgentEvidenceStore for WhatIfStore {
     fn stuck_allows(
         &self,
         _tenant_id: &str,
+        _filter: kavach_ports::agent_evidence::StuckAllowFilter<'_>,
         _decided_after: chrono::DateTime<chrono::Utc>,
         _decided_before: chrono::DateTime<chrono::Utc>,
         _limit: u32,

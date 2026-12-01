@@ -161,6 +161,7 @@ impl<S: AgentEvidenceStore> AgentEvidenceStore for FaultyStore<S> {
     async fn stuck_allows(
         &self,
         tenant_id: &str,
+        filter: kavach_ports::agent_evidence::StuckAllowFilter<'_>,
         decided_after: chrono::DateTime<chrono::Utc>,
         decided_before: chrono::DateTime<chrono::Utc>,
         limit: u32,
@@ -172,10 +173,15 @@ impl<S: AgentEvidenceStore> AgentEvidenceStore for FaultyStore<S> {
             .map_err(|_| PortError::unavailable("injected lock"))?
             .clone()
         {
-            return Ok(stale);
+            return Ok(stale
+                .into_iter()
+                .filter(|record| {
+                    record.payload.credential_id.is_none() == filter.missing_credential
+                })
+                .collect());
         }
         self.inner
-            .stuck_allows(tenant_id, decided_after, decided_before, limit)
+            .stuck_allows(tenant_id, filter, decided_after, decided_before, limit)
             .await
     }
 

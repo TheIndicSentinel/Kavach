@@ -143,9 +143,13 @@ fn write_v5_chain(out: &Path, chain: &[ChainRecord]) {
 
 /// The human-review run (`bundle-v5-review`): decisions carrying
 /// `review_action_hash`, the approved call's outcome and one checkpoint.
-fn write_v5_review(out: &Path) {
+fn write_v5_review(out: &Path, proposal: bool) {
     use kavach_ports::agent_evidence::ChainEntry as _;
-    let decisions = review_records();
+    let decisions = if proposal {
+        common::review_records_with_proposal(true)
+    } else {
+        review_records()
+    };
     let chain: Vec<ChainRecord> = decisions
         .iter()
         .cloned()
@@ -178,6 +182,34 @@ fn write_v5_review(out: &Path) {
     writer
         .finish(exported_at(), exporter(), Some(&export_key()))
         .unwrap();
+}
+
+#[test]
+#[ignore = "regenerates the checked-in proposal bundle"]
+fn generate_v5_proposal() {
+    write_v5_review(&vectors().join("bundle-v5-proposal"), true);
+}
+
+#[test]
+fn approved_proposal_bundle_verifies_cleanly() {
+    let vector = vectors().join("bundle-v5-proposal");
+    let records: Vec<Value> = json_lines(&vector.join(RECORDS_FILE));
+    assert_eq!(records[1]["returned_decision"], "PASS");
+    assert!(records[1]["credential_id"].is_null());
+    assert!(records[1]["credential_expires_at"].is_null());
+    let report =
+        kavach_evidence_cli::verify::verify_dir(&kavach_evidence_cli::verify::VerifyRequest {
+            bundle: &vector,
+            keys: &vectors().join("bundle-v2.keys.json"),
+            expect_checkpoint: Some(&vector.join(CHECKPOINTS_FILE)),
+            kept_checkpoints: None,
+            max_checkpoint_age: None,
+            dev: false,
+            now: exported_at(),
+        })
+        .expect("the proposal bundle verifies");
+    assert_eq!((report.records, report.outcomes), (3, 1));
+    assert!(report.not_protected().is_empty());
 }
 
 fn model_chain_with_mismatched_outcome_link() -> Vec<ChainRecord> {
@@ -230,7 +262,7 @@ fn generate_v5() {
 fn generate_v5_review() {
     let bundle = vectors().join("bundle-v5-review");
     let _ = fs::remove_dir_all(&bundle);
-    write_v5_review(&bundle);
+    write_v5_review(&bundle, false);
 }
 
 #[test]
@@ -313,7 +345,7 @@ fn the_writer_reproduces_the_checked_in_model_bundle_byte_for_byte() {
 #[test]
 fn the_human_review_bundle_is_reproduced_and_verifies() {
     let out = scratch("vector-review");
-    write_v5_review(&out);
+    write_v5_review(&out, false);
     for name in [
         MANIFEST_FILE,
         RECORDS_FILE,

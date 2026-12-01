@@ -450,7 +450,7 @@ P1.7 is out (D11). Band 1 items can run in parallel; P1.8 lands last in the band
   - **Step 5** prints "not yet built" (MVP.2).
   - **Step 7** uses `kavach-dev sor-event --tenant` (dev-only).
   - **Step 8** checks the provider's own refusal. Its network half is covered by the CI job "Network isolation (compose)", and the script names that job.
-  - **Step 9** reports two findings, P1.14 and P1.15. Since P1.14 is done, the Python verifier must verify the export; only P1.15's warnings remain accepted.
+  - **Step 9** requires clean verification from Rust and Python against the kept checkpoint. This closes the two findings from the original walkthrough (P1.14 and P1.15).
 - **Open risk (owner):** the weekly cron (Sundays 03:00 IST) always falls outside the contact window, so the weekly run never asserts a delivery; PR runs do when they land in the window. Options: a second cron time inside the window, or a development clock on `kavach-api` (a product change, its own item).
 
 ### P1.13 Gate out-of-scope components behind cargo features (D12 approved)
@@ -467,16 +467,13 @@ P1.7 is out (D11). Band 1 items can run in parallel; P1.8 lands last in the band
 - **Effort:** S.
 - **Done 2026-12-01 (owner: yes; it documents what Kavach already writes, so the format does not change).** `docs/specs/evidence-bundle.md` §4.3 defines the optional member and §10.2 the new vector `bundle-v5-review` (a review, the approved call and an ordinary PASS, with outcomes and a checkpoint). Rust (`tests/vector.rs`), Python (`conformance/test_kavach_verify.py`) and Node (`scripts/jose-crosscheck/review.mjs`) each verify it and refuse a copy whose `review_action_hash` changed. The Python verifier gained the member from the spec; the Rust verifier needed no change. `scripts/attack-demo.sh` step 9 no longer accepts the Python refusal: anything but a verification fails the step.
 
-### P1.15 Approved proposals count as unprotected in a bundle (finding from P1.12, proposed)
+### P1.15 Approved proposals count as unprotected in a bundle (finding from P1.12, implementation in progress)
 - **Finding:** an approved `propose_plan` (a released HUMAN_REVIEW) records a single-use `credential_id`, but a proposal sends nothing, so no outcome follows.
   - The verifier first reports "allowed action(s) have no recorded outcome".
   - Later an outcome `unknown`, reason `outcome_not_recorded`, is written. The verifier then reports it as "sent, result not known", which is untrue for a proposal.
   - Either way, a bundle holding an approved proposal never verifies clean (exit 2).
-- `scripts/attack-demo.sh` step 9 accepts these warnings only when every id they name is the credential of an approved `propose_plan`. Any other warning fails the step.
-- **How (needs an owner decision: evidence semantics):** pick one of two fixes:
-  - a released proposal-trust action gets no `credential_id`;
-  - the record states that no outcome is expected, and the verifier stops warning about it.
-  Either way, the spec, both verifiers and a vector follow.
+- **Selected fix:** omit credential fields for proposal-only actions, including approved releases. Keep the one-use release binding. Test the signed bundle with both verifiers and require a clean result in walkthrough step 9.
+- **Recovery:** match the recorded registry digest before excluding proposals. Report missing-credential faults in a separate bounded query so recoverable sends retain their batch.
 - **Effort:** S–M.
 
 **P1 exit:** all P1 acceptance checks pass on CI; SECURITY_PROPERTIES re-verified row by row (CI log links); PARTNER_PILOT phase 1 (shadow) prerequisites met.
@@ -671,7 +668,7 @@ Status values: `todo`, `blocked (Dn)`, `in progress`, `PR #`, `done (commit)`. T
 | P1.12 | Reference attack demo, conformance command | discovery support | 1 | new | S–M | done (band 2): #295 conformance command and edge vectors; #296 `scripts/attack-demo.sh` in CI per code PR and weekly; findings P1.14, P1.15 |
 | P1.13 | Feature-gate out-of-scope components | scope (D12) | 1 | new | S–M each | todo (band 3; D12 approved; after P0.7) |
 | P1.14 | Specify `review_action_hash` (spec gap; Python verifier refuses HUMAN_REVIEW records) | P1.12 finding | 1 | new | S | done: spec §4.3, vector `bundle-v5-review` checked by Rust, Python and Node; walkthrough requires the Python verification |
-| P1.15 | Approved proposals count as unprotected in a bundle | P1.12 finding | 1 | new | S–M | proposed: owner decision (evidence semantics) |
+| P1.15 | Approved proposals count as unprotected in a bundle | P1.12 finding | 1 | new | S–M | in progress: proposal-only actions carry no provider credential; verification and PR pending |
 | P2.1 | Async evaluate path | PERF-01 | 2 | 1.5 (lock poisoning) | M | todo; held under D11 (a) |
 | P2.2 | Benchmarks | PERF-01/02 | 2 | 2 (perf run) | M | partly on hold; held under D11 (a) |
 | P2.3 | SLOs, alerts, readiness | OBS-01/02 | 2 | 2 (SLOs) | M | todo; held under D11 (a) |

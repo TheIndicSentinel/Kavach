@@ -157,6 +157,38 @@ fn reminder(mandate_id: &str, request_id: &str) -> ToolCall {
     }
 }
 
+#[tokio::test]
+async fn every_sending_tool_retains_its_credential() {
+    let w = world();
+    let mandate = w.mandate_for("B-9382").await;
+    let actor = agent("collections-agent");
+    let sending = w
+        .core
+        .tools()
+        .tools()
+        .filter(|tool| tool.trust == kavach_dataplane::tools::Trust::ExternalEffect);
+    for tool in sending {
+        let mut call = reminder(&mandate, &tool.name);
+        match tool.name.as_str() {
+            "send_reminder" => {}
+            "place_call" => {
+                call.action.clone_from(&tool.action);
+                call.channel = Some("voice".into());
+                call.extra = BTreeMap::from([("script_id".into(), "emi_call_v1".into())]);
+            }
+            name => panic!("add a valid authorization request for {name}"),
+        }
+        let decided = w.core.authorize(&actor, &call, Mode::Commit).await.unwrap();
+        let grant = decided.grant.expect("sending allow has a grant");
+        let record = decided.record.expect("sending allow has evidence");
+        assert_eq!(
+            record.payload.credential_id.as_deref(),
+            Some(grant.credential_id.as_str())
+        );
+        assert!(record.payload.credential_expires_at.is_some());
+    }
+}
+
 fn model_call(mandate_id: &str, request_id: &str, subject_ref: &str, action: &str) -> ToolCall {
     ToolCall {
         mandate_id: mandate_id.into(),
@@ -642,10 +674,11 @@ async fn plans_need_a_waiver_and_large_waivers_need_review() {
         .await
         .unwrap();
     assert_eq!(d.decision, Decision::Pass);
-    assert!(
-        d.grant.is_some_and(|g| g.send_by.is_none()),
-        "not a contact action"
-    );
+    assert!(d.grant.is_none());
+    let record = d.record.expect("proposal decision");
+    assert_eq!(record.payload.send_by, None);
+    assert_eq!(record.payload.credential_id, None);
+    assert_eq!(record.payload.credential_expires_at, None);
 }
 
 #[tokio::test]
@@ -774,11 +807,9 @@ async fn exact_d17_release_lifts_only_the_recorded_review_and_keeps_policy_evide
         record.payload.review_action_hash.as_deref(),
         Some(release.action_hash.as_str())
     );
-    assert_eq!(
-        record.payload.credential_id.as_deref(),
-        Some("credential-test")
-    );
-    assert_eq!(decided.grant.unwrap().credential_id, "credential-test");
+    assert_eq!(record.payload.credential_id, None);
+    assert_eq!(record.payload.credential_expires_at, None);
+    assert!(decided.grant.is_none());
 
     let mut mismatched = approved;
     mismatched.execution_id = Some("execution-mismatch".into());

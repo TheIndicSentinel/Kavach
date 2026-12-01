@@ -150,7 +150,7 @@ pub fn request(tenant: &str, request_id: &str, max: u32) -> CommitRequest {
             ist_date: day(),
             max_per_day: max,
         }),
-        credential_id: format!("cred-{request_id}"),
+        credential_id: Some(format!("cred-{request_id}")),
         credential_ttl: Duration::seconds(15),
         max_clock_error_ms: 1_000,
     }
@@ -178,6 +178,7 @@ pub async fn conformance<S: AgentEvidenceStore + 'static>(store: Arc<S>) {
     unknown_outcome_reviews_include_every_governing_state(&*store, &clock, &signer).await;
     the_summary_counts_each_unknown_outcome_once(&*store, &clock, &signer).await;
     stuck_allows_are_the_allows_without_an_outcome_in_the_window(&*store, &clock, &signer).await;
+    malformed_allows_do_not_displace_recovery(&*store, &clock, &signer).await;
     one_creator_per_request_under_concurrency(Arc::clone(&store), TestSigner::new(KID, 9)).await;
     one_outcome_per_credential_under_concurrency(Arc::clone(&store), TestSigner::new(KID, 9)).await;
     duplicates_race_near_the_cap(Arc::clone(&store), TestSigner::new(KID, 9)).await;
@@ -201,13 +202,13 @@ async fn tenant_isolation<S: AgentEvidenceStore>(
     let mut a = request(TENANT_A, REQUEST_ID, 1);
     a.contact = None;
     a.draft.send_by = None;
-    a.credential_id = CREDENTIAL_ID.into();
+    a.credential_id = Some(CREDENTIAL_ID.into());
     let mut b = request(TENANT_B, REQUEST_ID, 1);
     b.contact = None;
     b.draft.send_by = None;
     // Credential ids are one-use and unique across tenants (migration 010),
     // so tenant B gets its own; tenant A's id must still not resolve for B.
-    b.credential_id = "tenant-b-credential".into();
+    b.credential_id = Some("tenant-b-credential".into());
 
     let record_a = committed(
         store
@@ -547,7 +548,7 @@ async fn execution_idempotency_preserves_original_request<S: AgentEvidenceStore>
     let mut execution = request(tenant, request_id, 3);
     execution.idempotency_key = "execution-approved-1".into();
     // The release carries its own one-use credential id (migration 031).
-    execution.credential_id = "cred-execution-approved-1".into();
+    execution.credential_id = Some("cred-execution-approved-1".into());
     execution.binding.request_id = Some(request_id.into());
     execution.binding.approval_id = Some("approval-1".into());
     execution.binding.execution_id = Some("execution-approved-1".into());
@@ -1287,7 +1288,16 @@ async fn stuck_allows_are_the_allows_without_an_outcome_in_the_window<S: AgentEv
             .collect::<Vec<_>>()
     };
     let list = |after, before, limit| async move {
-        ids(store.stuck_allows(t, after, before, limit).await.unwrap())
+        ids(store
+            .stuck_allows(
+                t,
+                kavach_ports::agent_evidence::StuckAllowFilter::default(),
+                after,
+                before,
+                limit,
+            )
+            .await
+            .unwrap())
     };
     assert_eq!(list(long_ago, later, 100).await, ["st-2", "st-3"]);
     // The window is open at both ends: by the record's own time.
@@ -1316,6 +1326,67 @@ async fn stuck_allows_are_the_allows_without_an_outcome_in_the_window<S: AgentEv
     store.record_outcome(outcome).await.unwrap();
     assert_eq!(list(long_ago, later, 100).await, ["st-3"]);
     let _ = with_unknown;
+}
+
+async fn malformed_allows_do_not_displace_recovery<S: AgentEvidenceStore>(
+    store: &S,
+    clock: &FakeClock,
+    signer: &TestSigner,
+) {
+    let long_ago = clock.now().utc - Duration::days(1);
+    let later = clock.now().utc + Duration::days(1);
+    // A full page of malformed allows cannot displace a recoverable send.
+    let tenant = "ae-stuck-proposals";
+    for index in 0..100 {
+        let mut fault = request(tenant, &format!("fault-{index}"), 1000);
+        fault.contact = None;
+        fault.credential_id = None;
+        store.commit(fault, clock, signer).await.unwrap();
+    }
+    for (id, digest) in [
+        ("legacy-proposal", "sha256:tools"),
+        ("historical-send", "sha256:old-tools"),
+    ] {
+        let mut allow = request(tenant, id, 1000);
+        allow.contact = None;
+        allow.draft.action = "propose_plan".into();
+        allow.draft.policy_versions.tools = Some(digest.into());
+        store.commit(allow, clock, signer).await.unwrap();
+    }
+    let mut proposal = request(tenant, "proposal", 1000);
+    proposal.contact = None;
+    proposal.credential_id = None;
+    proposal.draft.action = "propose_plan".into();
+    store.commit(proposal, clock, signer).await.unwrap();
+    let actions = ["propose_plan".into()];
+    let filter = kavach_ports::agent_evidence::StuckAllowFilter {
+        proposal_actions: &actions,
+        registry_digest: Some("sha256:tools"),
+        missing_credential: false,
+    };
+    let recoverable = store
+        .stuck_allows(tenant, filter, long_ago, later, 100)
+        .await
+        .unwrap();
+    assert_eq!(recoverable.len(), 1);
+    assert_eq!(recoverable[0].payload.request_id, "historical-send");
+    let faults = store
+        .stuck_allows(
+            tenant,
+            kavach_ports::agent_evidence::StuckAllowFilter {
+                missing_credential: true,
+                ..filter
+            },
+            long_ago,
+            later,
+            101,
+        )
+        .await
+        .unwrap();
+    assert_eq!(faults.len(), 100);
+    assert!(faults
+        .iter()
+        .all(|record| record.payload.request_id.starts_with("fault-")));
 }
 
 /// The store enforces who may say what, and what a resolution may refer to.
