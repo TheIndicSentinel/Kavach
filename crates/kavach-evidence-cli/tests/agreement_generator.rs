@@ -552,75 +552,210 @@ proptest! {
 static TALLY: std::sync::Mutex<std::collections::BTreeMap<String, u32>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+/// Applies one resealed damage, tallies what the two verifiers said, and
+/// checks it: they still say the same, and for the damage that must be seen
+/// they refuse with the class of the file that was touched. Returns the tally
+/// key, or `None` when there was nothing there to damage.
+fn resealed_case(
+    history: &History,
+    file: File,
+    how: Damage,
+    at: usize,
+) -> Result<Option<String>, TestCaseError> {
+    let built = build(history, "gen-resealed");
+    if !damage(&built.dir, file, how, at) {
+        return Ok(None);
+    }
+    reseal(&built.dir);
+    let verdict = agree(&built.dir, &format!("{how:?} {file:?} (resealed)"))?;
+    let seen = match &verdict.class {
+        Some(class) => class.clone(),
+        None => "accepted".to_string(),
+    };
+    let key = format!("{file:?} {how:?} -> {seen}");
+    *TALLY.lock().unwrap().entry(key.clone()).or_insert(0) += 1;
+    // What cannot be seen once the manifest is signed to match: nothing
+    // ties an outcome, a resolution or a checkpoint to the rest but the
+    // manifest, so removing one is not an error; and the last record cut
+    // off leaves a consistent, shorter chain.
+    let last_record_cut = matches!((file, how), (File::Records, Damage::Drop))
+        && at % built.records == built.records - 1;
+    let unseen = matches!(
+        (file, how),
+        (
+            File::Outcomes | File::Resolutions | File::Checkpoints,
+            Damage::Drop
+        )
+    ) || last_record_cut;
+    if unseen {
+        return Ok(Some(key));
+    }
+    // Everything else is refused in the class of the file touched. The
+    // one exception is a swap of two identical lines, which changes
+    // nothing: then both accept.
+    if verdict.accepted {
+        prop_assert!(
+            matches!(how, Damage::Swap),
+            "{how:?} {file:?} was accepted by both"
+        );
+    } else {
+        let expected: &[&str] = match file {
+            // Records out of order, edited or dropped from the middle:
+            // the chain, or a checkpoint that no longer matches the
+            // record at its position.
+            File::Records => &["chain", "checkpoint"],
+            _ => &[file.class()],
+        };
+        prop_assert!(
+            expected.contains(&verdict.class.as_deref().unwrap_or("")),
+            "{how:?} {file:?}: refused as {:?}, expected one of {expected:?}",
+            verdict.class
+        );
+    }
+    Ok(Some(key))
+}
+
+/// The coverage the resealed-damage test must show, by (file, damage,
+/// verdict) and the least number of cases of each.
+const FLOORS: [(&str, u32); 6] = [
+    ("Records Edit -> chain", 3),
+    ("Records Swap -> chain", 2),
+    ("Outcomes Edit -> outcome", 3),
+    ("Checkpoints Edit -> checkpoint", 3),
+    ("Resolutions Edit -> resolution", 2),
+    ("Outcomes Drop -> accepted", 2),
+];
+
+/// A history with enough of every file for each floor to be met directly:
+/// four allowed records with four distinct outcomes (one unknown, with two
+/// resolutions), no checkpoint over the first record, and three checkpoints.
+fn floor_history() -> History {
+    History {
+        allows: vec![true, true, true, true],
+        outcomes: vec![5, 1, 2, 3],
+        resolutions: vec![0b0000_0011, 0, 0, 0],
+        revocation: false,
+        checkpoints: vec![false, true, true, true, false],
+    }
+}
+
+/// The seed of the random cases: `KAVACH_AGREEMENT_SEED` (64 hex digits) to
+/// replay a failure, otherwise a new one for each run.
+fn agreement_seed() -> [u8; 32] {
+    use std::hash::{BuildHasher, Hasher};
+    let mut seed = [0u8; 32];
+    if let Ok(hex) = std::env::var("KAVACH_AGREEMENT_SEED") {
+        assert_eq!(hex.len(), 64, "KAVACH_AGREEMENT_SEED must be 64 hex digits");
+        for (i, byte) in seed.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)
+                .expect("KAVACH_AGREEMENT_SEED must be 64 hex digits");
+        }
+        return seed;
+    }
+    // No new dependency: the standard library's randomly keyed hasher.
+    let state = std::collections::hash_map::RandomState::new();
+    for (i, chunk) in seed.chunks_mut(8).enumerate() {
+        let mut hasher = state.build_hasher();
+        hasher.write_usize(i);
+        hasher.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
+        chunk.copy_from_slice(&hasher.finish().to_le_bytes());
+    }
+    seed
+}
+
 /// Damage by someone who can sign the manifest: the two verifiers still say
 /// the same, and for the damage that must be seen they refuse with the class
 /// of the file that was touched.
+///
+/// The floors are met by cases built directly (issue #300: 150 unseeded
+/// random cases fell short of one of them now and then); the random cases
+/// come on top, from a seed that is printed with any failure.
 #[test]
 fn damage_with_the_export_key_is_refused_in_the_same_class() {
-    use proptest::test_runner::{Config, TestRunner};
-    let mut runner = TestRunner::new(Config {
-        cases: 150,
-        failure_persistence: None,
-        ..Config::default()
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    // The minimum cases, each built to land in its floor: the file, the
+    // damage and the lines of `floor_history` it is done at. (Line 0 of the
+    // outcomes is the unknown one: dropping it leaves its resolutions with
+    // nothing to resolve, which is refused, so the drops are of lines 1-2.)
+    let floor = floor_history();
+    let minimum: [(&str, File, Damage, &[usize]); 6] = [
+        (
+            "Records Edit -> chain",
+            File::Records,
+            Damage::Edit,
+            &[0, 1, 2],
+        ),
+        (
+            "Records Swap -> chain",
+            File::Records,
+            Damage::Swap,
+            &[0, 1],
+        ),
+        (
+            "Outcomes Edit -> outcome",
+            File::Outcomes,
+            Damage::Edit,
+            &[0, 1, 2],
+        ),
+        (
+            "Checkpoints Edit -> checkpoint",
+            File::Checkpoints,
+            Damage::Edit,
+            &[0, 1, 2],
+        ),
+        (
+            "Resolutions Edit -> resolution",
+            File::Resolutions,
+            Damage::Edit,
+            &[0, 1],
+        ),
+        (
+            "Outcomes Drop -> accepted",
+            File::Outcomes,
+            Damage::Drop,
+            &[1, 2],
+        ),
+    ];
+    for ((key, file, how, lines), (floor_key, at_least)) in minimum.into_iter().zip(FLOORS) {
+        assert_eq!(key, floor_key, "the minimum cases follow FLOORS");
+        assert_eq!(lines.len(), usize::try_from(at_least).unwrap(), "{key}");
+        for &at in lines {
+            let landed = resealed_case(&floor, file, how, at)
+                .unwrap_or_else(|e| panic!("minimum case {key} at line {at}: {e}"));
+            assert_eq!(
+                landed.as_deref(),
+                Some(key),
+                "minimum case {key} at line {at} did not land in its floor"
+            );
+        }
+    }
+
+    // The random cases on top.
+    let seed = agreement_seed();
+    let hex = seed.iter().fold(String::new(), |mut hex, b| {
+        use std::fmt::Write;
+        write!(hex, "{b:02x}").unwrap();
+        hex
     });
+    println!("random cases seeded with KAVACH_AGREEMENT_SEED={hex}");
+    let mut runner = TestRunner::new_with_rng(
+        Config {
+            cases: 150,
+            failure_persistence: None,
+            ..Config::default()
+        },
+        TestRng::from_seed(RngAlgorithm::ChaCha, &seed),
+    );
     runner
         .run(&(history(), damage_kind()), |(history, (file, how, at))| {
-            let built = build(&history, "gen-resealed");
-            if !damage(&built.dir, file, how, at) {
-                return Ok(());
-            }
-            reseal(&built.dir);
-            let verdict = agree(&built.dir, &format!("{how:?} {file:?} (resealed)"))?;
-            let seen = match &verdict.class {
-                Some(class) => class.clone(),
-                None => "accepted".to_string(),
-            };
-            *TALLY
-                .lock()
-                .unwrap()
-                .entry(format!("{file:?} {how:?} -> {seen}"))
-                .or_insert(0) += 1;
-            // What cannot be seen once the manifest is signed to match: nothing
-            // ties an outcome, a resolution or a checkpoint to the rest but the
-            // manifest, so removing one is not an error; and the last record cut
-            // off leaves a consistent, shorter chain.
-            let last_record_cut = matches!((file, how), (File::Records, Damage::Drop))
-                && at % built.records == built.records - 1;
-            let unseen = matches!(
-                (file, how),
-                (
-                    File::Outcomes | File::Resolutions | File::Checkpoints,
-                    Damage::Drop
-                )
-            ) || last_record_cut;
-            if unseen {
-                return Ok(());
-            }
-            // Everything else is refused in the class of the file touched. The
-            // one exception is a swap of two identical lines, which changes
-            // nothing: then both accept.
-            if verdict.accepted {
-                prop_assert!(
-                    matches!(how, Damage::Swap),
-                    "{how:?} {file:?} was accepted by both"
-                );
-            } else {
-                let expected: &[&str] = match file {
-                    // Records out of order, edited or dropped from the middle:
-                    // the chain, or a checkpoint that no longer matches the
-                    // record at its position.
-                    File::Records => &["chain", "checkpoint"],
-                    _ => &[file.class()],
-                };
-                prop_assert!(
-                    expected.contains(&verdict.class.as_deref().unwrap_or("")),
-                    "{how:?} {file:?}: refused as {:?}, expected one of {expected:?}",
-                    verdict.class
-                );
-            }
-            Ok(())
+            resealed_case(&history, file, how, at).map(|_| ())
         })
-        .unwrap_or_else(|e| panic!("{e}"));
+        .unwrap_or_else(|e| panic!("{e}\nreplay with KAVACH_AGREEMENT_SEED={hex}"));
 
     let tally = TALLY.lock().unwrap();
     println!("{tally:#?}");
@@ -631,17 +766,10 @@ fn damage_with_the_export_key_is_refused_in_the_same_class() {
             .map(|(_, n)| n)
             .sum()
     };
-    for (prefix, at_least) in [
-        ("Records Edit -> chain", 3),
-        ("Records Swap -> chain", 2),
-        ("Outcomes Edit -> outcome", 3),
-        ("Checkpoints Edit -> checkpoint", 3),
-        ("Resolutions Edit -> resolution", 2),
-        ("Outcomes Drop -> accepted", 2),
-    ] {
+    for (prefix, at_least) in FLOORS {
         assert!(
             count(prefix) >= at_least,
-            "{prefix}: {} < {at_least}\n{tally:#?}",
+            "{prefix}: {} < {at_least} (KAVACH_AGREEMENT_SEED={hex})\n{tally:#?}",
             count(prefix)
         );
     }
